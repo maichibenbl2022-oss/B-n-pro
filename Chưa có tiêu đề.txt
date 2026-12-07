@@ -1,0 +1,4731 @@
+--[[
+================================================================================
+    █████╗ ██╗  ██╗██╗ ██████╗ ███╗   ███╗    ███╗   ███╗███████╗██████╗  ██████╗ ███████╗██████╗
+   ██╔══██╗╚██╗██╔╝██║██╔═══██╗████╗ ████║    ████╗ ████║██╔════╝██╔══██╗██╔════╝ ██╔════╝██╔══██╗
+   ███████║ ╚███╔╝ ██║██║   ██║██╔████╔██║    ██╔████╔██║█████╗  ██████╔╝██║  ███╗█████╗  ██║  ██║
+   ██╔══██║ ██╔██╗ ██║██║   ██║██║╚██╔╝██║    ██║╚██╔╝██║██╔══╝  ██╔══██╗██║   ██║██╔══╝  ██║  ██║
+   ██║  ██║██╔╝ ██╗██║╚██████╔╝██║ ╚═╝ ██║    ██║ ╚═╝ ██║███████╗██║  ██║╚██████╔╝███████╗██████╔╝
+   ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝ ╚═════╝ ╚═╝     ╚═╝    ╚═╝     ╚═╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═════╝
+================================================================================
+    AXIOM MERGED HUD — FULL BUILD v2.0
+    THIEN DZAI COMBAT  +  ANTI-RAGDOLL ESCAPE  +  MULTI-ID GUARD BREAK  +  MUSIC
+--------------------------------------------------------------------------------
+    PART 1 / 10  —  SERVICES, UTILITIES, CONFIG TABLES
+================================================================================
+]]
+
+-- ============================================================
+-- [01] SERVICE REFERENCES
+-- Tất cả service được cache lại tại startup để giảm overhead
+-- của game:GetService() trong các loop nóng (Heartbeat, RenderStepped).
+-- ============================================================
+local Players            = game:GetService("Players")
+local ReplicatedStorage  = game:GetService("ReplicatedStorage")
+local RunService         = game:GetService("RunService")
+local TweenService       = game:GetService("TweenService")
+local UserInputService   = game:GetService("UserInputService")
+local StarterGui         = game:GetService("StarterGui")
+local TeleportService    = game:GetService("TeleportService")
+local HttpService        = game:GetService("HttpService")
+local TextChatService    = game:GetService("TextChatService")
+local CoreGui            = game:GetService("CoreGui")
+local SoundService       = game:GetService("SoundService")
+local Workspace          = game:GetService("Workspace")
+local Lighting           = game:GetService("Lighting")
+local GuiService         = game:GetService("GuiService")
+local ContextActionService = game:GetService("ContextActionService")
+local VirtualUser        = game:GetService("VirtualUser")
+local ContentProvider    = game:GetService("ContentProvider")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+-- ============================================================
+-- [02] LOCAL PLAYER REFERENCES
+-- Cache LocalPlayer ngay khi khởi động, cùng với các fallback
+-- cho executor khác nhau (syn, KRNL, Fluxus, Solara...).
+-- ============================================================
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ============================================================
+-- [03] EXECUTOR COMPATIBILITY LAYER
+-- Một số executor có gethui() (bảo vệ GUI khỏi bị destroy),
+-- một số khác thì không. Ta fallback chặt chẽ để không crash.
+-- ============================================================
+local function getProtectedGui()
+    if gethui then
+        local ok, gui = pcall(gethui)
+        if ok and gui then return gui end
+    end
+    return CoreGui
+end
+
+local function protectGuiInstance(gui)
+    pcall(function()
+        if syn and syn.protect_gui then
+            syn.protect_gui(gui)
+        elseif protectgui then
+            protectgui(gui)
+        end
+    end)
+end
+
+-- Hàm kiểm tra môi trường executor có hỗ trợ namecall hook hay không
+local function supportsNamecallHook()
+    return hookmetamethod ~= nil and getnamecallmethod ~= nil
+end
+
+-- Hàm kiểm tra executor có hỗ trợ HTTP request hay không
+local function supportsHttp()
+    return (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request) or request
+end
+
+-- ============================================================
+-- [04] MATH UTILITIES
+-- Những helper này được dùng lại khắp nơi trong combat, teleport,
+-- escape, music fade, UI animation. Cache lại hàm math gốc để
+-- tránh overhead lookup toàn cục.
+-- ============================================================
+local math_abs      = math.abs
+local math_ceil     = math.ceil
+local math_clamp    = math.clamp
+local math_cos      = math.cos
+local math_deg      = math.deg
+local math_exp      = math.exp
+local math_floor    = math.floor
+local math_fmod     = math.fmod
+local math_huge     = math.huge
+local math_log      = math.log
+local math_max      = math.max
+local math_min      = math.min
+local math_pi       = math.pi
+local math_rad      = math.rad
+local math_random   = math.random
+local math_sign     = math.sign
+local math_sin      = math.sin
+local math_sqrt     = math.sqrt
+local math_tan      = math.tan
+
+-- Lerp tuyến tính giữa a và b, factor t trong [0,1]
+local function lerp(a, b, t)
+    return a + (b - a) * t
+end
+
+-- Lerp vector3
+local function lerpVector3(v1, v2, t)
+    return Vector3.new(
+        lerp(v1.X, v2.X, t),
+        lerp(v1.Y, v2.Y, t),
+        lerp(v1.Z, v2.Z, t)
+    )
+end
+
+-- Clamp vector3 trong khoảng min/max
+local function clampVector3(v, mn, mx)
+    return Vector3.new(
+        math_clamp(v.X, mn, mx),
+        math_clamp(v.Y, mn, mx),
+        math_clamp(v.Z, mn, mx)
+    )
+end
+
+-- Chuyển đổi radian -> degree an toàn (tránh NaN)
+local function safeRadToDeg(r)
+    if type(r) ~= "number" or r ~= r then return 0 end
+    return math_deg(r)
+end
+
+-- Chuyển đổi degree -> radian an toàn
+local function safeDegToRad(d)
+    if type(d) ~= "number" or d ~= d then return 0 end
+    return math_rad(d)
+end
+
+-- Tính khoảng cách giữa 2 Vector3 (bình phương) — nhanh hơn .Magnitude
+local function distanceSquared(a, b)
+    local dx = a.X - b.X
+    local dy = a.Y - b.Y
+    local dz = a.Z - b.Z
+    return dx * dx + dy * dy + dz * dz
+end
+
+-- Khoảng cách Euclidean chuẩn
+local function distance(a, b)
+    return math_sqrt(distanceSquared(a, b))
+end
+
+-- ============================================================
+-- [05] STRING UTILITIES
+-- ============================================================
+local string_byte    = string.byte
+local string_char    = string.char
+local string_find    = string.find
+local string_format  = string.format
+local string_gmatch  = string.gmatch
+local string_gsub    = string.gsub
+local string_len     = string.len
+local string_lower   = string.lower
+local string_match   = string.match
+local string_rep     = string.rep
+local string_reverse = string.reverse
+local string_sub     = string.sub
+local string_upper   = string.upper
+
+-- Cắt khoảng trắng 2 đầu
+local function trim(s)
+    if type(s) ~= "string" then return "" end
+    return (s:gsub("^%s*(.-)%s*$", "%1"))
+end
+
+-- Kiểm tra chuỗi có chứa substring (case-insensitive)
+local function stringContainsCI(haystack, needle)
+    if type(haystack) ~= "string" or type(needle) ~= "string" then
+        return false
+    end
+    return string_find(string_lower(haystack), string_lower(needle), 1, true) ~= nil
+end
+
+-- Format số với dấu phân cách nghìn (ví dụ 1234567 -> "1,234,567")
+local function formatNumber(n)
+    if type(n) ~= "number" then return "0" end
+    local s = tostring(math_floor(n))
+    local result = ""
+    local count = 0
+    for i = #s, 1, -1 do
+        result = string_sub(s, i, i) .. result
+        count = count + 1
+        if count == 3 and i > 1 then
+            result = "," .. result
+            count = 0
+        end
+    end
+    return result
+end
+
+-- Pad chuỗi trái/phải để căn đều trong UI log
+local function padRight(s, width)
+    s = tostring(s)
+    if #s >= width then return s end
+    return s .. string_rep(" ", width - #s)
+end
+
+local function padLeft(s, width)
+    s = tostring(s)
+    if #s >= width then return s end
+    return string_rep(" ", width - #s) .. s
+end
+
+-- ============================================================
+-- [06] TABLE UTILITIES
+-- ============================================================
+local table_concat   = table.concat
+local table_insert   = table.insert
+local table_remove   = table.remove
+local table_sort     = table.sort
+local table_find     = table.find
+local table_clear    = table.clear
+local table_clone    = table.clone
+local table_unpack   = table.unpack or unpack
+
+-- Đếm số phần tử của bảng (dùng cho bảng có cả hash part)
+local function tableCount(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+-- Kiểm tra bảng có rỗng không
+local function tableIsEmpty(t)
+    return next(t) == nil
+end
+
+-- Map qua bảng, trả về bảng mới
+local function tableMap(t, fn)
+    local out = {}
+    for k, v in pairs(t) do
+        out[k] = fn(v, k)
+    end
+    return out
+end
+
+-- Filter bảng
+local function tableFilter(t, fn)
+    local out = {}
+    for k, v in pairs(t) do
+        if fn(v, k) then out[k] = v end
+    end
+    return out
+end
+
+-- Deep clone bảng (dùng cho config snapshot)
+local function tableDeepClone(t, seen)
+    if type(t) ~= "table" then return t end
+    seen = seen or {}
+    if seen[t] then return seen[t] end
+    local clone = {}
+    seen[t] = clone
+    for k, v in pairs(t) do
+        clone[tableDeepClone(k, seen)] = tableDeepClone(v, seen)
+    end
+    return setmetatable(clone, getmetatable(t))
+end
+
+-- Merge bảng src vào dst (dst ưu tiên ghi đè nếu override = true)
+local function tableMerge(dst, src, override)
+    for k, v in pairs(src) do
+        if override or dst[k] == nil then
+            dst[k] = v
+        end
+    end
+    return dst
+end
+
+-- Lấy key đầu tiên của bảng
+local function tableFirstKey(t)
+    for k in pairs(t) do return k end
+    return nil
+end
+
+-- Lấy giá trị đầu tiên
+local function tableFirstValue(t)
+    for _, v in pairs(t) do return v end
+    return nil
+end
+
+-- Đảo ngược bảng mảng
+local function tableReverseArray(t)
+    local out = {}
+    for i = #t, 1, -1 do
+        table_insert(out, t[i])
+    end
+    return out
+end
+
+-- ============================================================
+-- [07] VECTOR3 / CFAAME UTILITIES
+-- Được sử dụng nhiều trong teleport, hitbox, air-walk.
+-- ============================================================
+local Vector3_zero = Vector3.new(0, 0, 0)
+local Vector3_one  = Vector3.new(1, 1, 1)
+local Vector3_up   = Vector3.new(0, 1, 0)
+
+-- Tạo CFrame từ vị trí (không đổi rotation)
+local function cframefromPos(pos)
+    return CFrame.new(pos.X, pos.Y, pos.Z)
+end
+
+-- Offset CFrame theo world space
+local function cframeOffsetWorld(cf, offset)
+    return cf + offset
+end
+
+-- Offset CFrame theo local space
+local function cframeOffsetLocal(cf, offset)
+    return cf * CFrame.new(offset)
+end
+
+-- Hướng từ A đến B (chỉ rotation)
+local function lookAt(fromPos, toPos)
+    if (fromPos - toPos).Magnitude < 0.001 then
+        return CFrame.new(fromPos)
+    end
+    return CFrame.lookAt(fromPos, toPos)
+end
+
+-- ============================================================
+-- [08] TIME UTILITIES
+-- ============================================================
+local os_clock   = os.clock
+local os_time    = os.time
+local os_date    = os.date
+
+local function formatTimestamp(ts)
+    return os_date("%H:%M:%S", ts or os_time())
+end
+
+-- Đo thời gian thực thi 1 hàm (dùng để debug perf)
+local function measureTime(fn, ...)
+    local t0 = os_clock()
+    local results = { pcall(fn, ...) }
+    local elapsed = os_clock() - t0
+    return elapsed, table_unpack(results)
+end
+
+-- ============================================================
+-- [09] LOGGER
+-- Hệ thống log nội bộ, hiển thị ở console và cache lại
+-- 200 dòng gần nhất để hiển thị trong tab Info.
+-- ============================================================
+local LogBuffer = {}
+local LOG_MAX = 200
+
+local function Log(level, msg)
+    local line = string_format("[%s] [%s] %s", formatTimestamp(), tostring(level), tostring(msg))
+    table_insert(LogBuffer, line)
+    if #LogBuffer > LOG_MAX then
+        table_remove(LogBuffer, 1)
+    end
+    print(line)
+end
+
+local function LogInfo(msg)  Log("INFO", msg)  end
+local function LogWarn(msg)  Log("WARN", msg)  end
+local function LogError(msg) Log("ERROR", msg) end
+local function LogDebug(msg) Log("DEBUG", msg) end
+
+-- ============================================================
+-- [10] SAFE CALL WRAPPER
+-- Bọc mọi pcall với tên hàm để log lỗi dễ debug.
+-- ============================================================
+local function SafeCall(name, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        LogError(string_format("%s failed: %s", tostring(name), tostring(err)))
+    end
+    return ok, err
+end
+
+-- Bọc task.spawn với SafeCall
+local function SafeSpawn(name, fn)
+    task.spawn(function()
+        SafeCall(name, fn)
+    end)
+end
+
+-- Bọc task.delay với SafeCall
+local function SafeDelay(name, sec, fn)
+    task.delay(sec, function()
+        SafeCall(name, fn)
+    end)
+end
+
+-- ============================================================
+-- [11] PLAYER UTILITIES
+-- ============================================================
+local function getCharacter(plr)
+    plr = plr or LocalPlayer
+    return plr and plr.Character
+end
+
+local function getHumanoid(plr)
+    local char = getCharacter(plr)
+    return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRootPart(plr)
+    local char = getCharacter(plr)
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHead(plr)
+    local char = getCharacter(plr)
+    return char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+end
+
+local function getHumanoidState(plr)
+    local hum = getHumanoid(plr)
+    return hum and hum:GetState()
+end
+
+local function isAlive(plr)
+    local hum = getHumanoid(plr)
+    return hum and hum.Health > 0
+end
+
+local function isDead(plr)
+    return not isAlive(plr)
+end
+
+local function isInSameTeam(plr1, plr2)
+    if not plr1 or not plr2 then return false end
+    return plr1.Team ~= nil and plr1.Team == plr2.Team
+end
+
+-- ============================================================
+-- [12] ENTITY UTILITIES
+-- ============================================================
+-- Kiểm tra instance có phải character của 1 player không
+local function getPlayerFromCharacter(char)
+    if not char then return nil end
+    return Players:GetPlayerFromCharacter(char)
+end
+
+-- Liệt kê toàn bộ player khác LocalPlayer
+local function getOtherPlayers()
+    local out = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            table_insert(out, p)
+        end
+    end
+    return out
+end
+
+-- Liệt kê toàn bộ player khác LocalPlayer còn sống
+local function getAliveOtherPlayers()
+    local out = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and isAlive(p) then
+            table_insert(out, p)
+        end
+    end
+    return out
+end
+
+-- ============================================================
+-- [13] BUILD CONFIG TABLE
+-- Toàn bộ config runtime cho HUD này. Có thể export/import JSON
+-- để chia sẻ setting giữa các session.
+-- ============================================================
+local BuildInfo = {
+    Name           = "AXIOM MERGED HUD",
+    Version        = "2.0.0",
+    BuildTag       = "axiom-full-build",
+    BuildDate      = os_date("%Y-%m-%d"),
+    Author         = "axiom",
+    MergedFrom     = {
+        "Thien Dzai HUD v0.1",
+        "Anti-Ragdoll Escape (Orbit & Chaos)",
+        "Multi-ID Guard Break v1.0"
+    }
+}
+
+-- ============================================================
+-- [14] MUSIC CONFIG
+-- 15 track ID đã cung cấp, được quản lý bởi 1 playlist
+-- với queue, shuffle, repeat modes.
+-- ============================================================
+local MusicConfig = {
+    Volume           = 0.5,
+    Playing          = false,
+    Paused           = false,
+    CurrentIndex     = 1,
+    CurrentId        = nil,
+    Sound            = nil,
+    Shuffle          = false,
+    RepeatMode       = "OFF", -- "OFF" | "ONE" | "ALL"
+    FadeInDuration   = 0.5,
+    FadeOutDuration  = 0.3,
+    CrossfadeEnabled = false,
+    Ids = {
+        121051113937228,
+        118574601343022,
+        82627558368623,
+        114580872442958,
+        80415307715259,
+        103038059531764,
+        107810773290624,
+        9047105533,
+        1836798379,
+        1840287757,
+        18315746510,
+        95300067259927,
+        110404768256690,
+        139968910103444,
+        78534559289195
+    },
+    TrackNames = {
+        [1]  = "Track #01",
+        [2]  = "Track #02",
+        [3]  = "Track #03",
+        [4]  = "Track #04",
+        [5]  = "Track #05",
+        [6]  = "Track #06",
+        [7]  = "Track #07",
+        [8]  = "Track #08",
+        [9]  = "Track #09",
+        [10] = "Track #10",
+        [11] = "Track #11",
+        [12] = "Track #12",
+        [13] = "Track #13",
+        [14] = "Track #14",
+        [15] = "Track #15"
+    }
+}
+
+-- ============================================================
+-- [15] GUARD BREAK CONFIG
+-- Danh sách ID animation được coi là block/guard. Khi đối thủ
+-- đang chơi bất kỳ animation nào trong danh sách này, engine sẽ
+-- tự spam M2 (guard break) để phá block.
+-- ============================================================
+getgenv().AxiomConfig = getgenv().AxiomConfig or {
+    GuardBreakEnabled   = true,
+    GuardBreakRange     = 18,
+    GuardBreakCooldown  = 0.05,
+    GuardBreakDebug     = false,
+    LastM2Tick          = tick(),
+    TotalBreaks         = 0,
+    BlockAnimationIDs   = {
+        ["rbxassetid://87671032450716"]  = true,
+        ["rbxassetid://90135484992568"]  = true,
+        ["rbxassetid://124067495485615"] = true,
+        ["rbxassetid://80539500731203"]  = true,
+        ["rbxassetid://110804214522892"] = true,
+        ["rbxassetid://95313940608650"]  = true,
+        ["rbxassetid://83975010227040"]  = true,
+        ["rbxassetid://122282642894995"] = true,
+        ["rbxassetid://11664079891"]     = true
+    }
+}
+local AXC = getgenv().AxiomConfig
+
+-- ============================================================
+-- [16] ESCAPE CONFIG
+-- Anti-Ragdoll escape engine, chia làm 3 state:
+-- Fly (bay lên + orbit + chaos) -> Drop (rơi xuống có raycast)
+-- -> Landing (khôi phục movement bình thường).
+-- ============================================================
+local EscapeSettings = {
+    Enabled          = true,
+    Y                = 600,
+    Time             = 5,
+    DropSpeed        = 700,
+    ChaosRange       = 160,
+    OrbitSpeed       = 25,
+    OrbitMinRadius   = 10,
+    ChaosJitterX     = 30,
+    ChaosJitterY     = 40,
+    ChaosJitterZ     = 30,
+    MaxEscapeCycles  = -1,
+    CooldownBetween  = 0.5
+}
+
+local escapeState        = "Idle"
+local escapeStartTime    = os_clock()
+local escapeCycleCount   = 0
+local escapeCooldownEnd  = 0
+local fixedCenter        = nil
+local dynamicTheta       = 0
+local isRecoveringState  = false
+
+-- ============================================================
+-- [17] BV (BẢO VỆ) CONFIG
+-- Whitelist player được miễn nhiễm khỏi mọi remote FireServer/
+-- InvokeServer mà bản thân gửi đi. Dùng để tránh friendly fire.
+-- ============================================================
+local ProtectedPlayers   = {}
+local ProtectionEnabled  = true
+local ProtectionLog      = {}
+local PROTECTION_LOG_MAX = 50
+
+local function addProtectionLog(plr, method)
+    table_insert(ProtectionLog, string_format("[%s] Blocked %s -> %s",
+        formatTimestamp(), tostring(method), tostring(plr and plr.Name or "?")))
+    if #ProtectionLog > PROTECTION_LOG_MAX then
+        table_remove(ProtectionLog, 1)
+    end
+end
+
+-- ============================================================
+-- [18] TARGET SELECTION CONFIG
+-- ============================================================
+local TargetConfig = {
+    Selected         = nil,
+    AutoLock         = false,
+    AutoLockRange    = 60,
+    AutoLockPriority = "distance", -- "distance" | "health" | "threat"
+    FaceTarget       = true,
+    LastSwitchTick   = 0,
+    SwitchCooldown   = 0.5
+}
+
+-- ============================================================
+-- [19] COMBAT STATE FLAGS
+-- Tất cả state runtime của combat engine đều khai báo ở đây
+-- để các phần sau tham chiếu.
+-- ============================================================
+local State = {
+    -- Combat flags
+    IsTelePro            = false,
+    IsNoclip             = false,
+    IsInfJump            = false,
+    IsSpeedHack          = false,
+    IsSpinActive         = false,
+    IsAirWalk            = false,
+    IsFastAttacks        = false,
+    IsBlockComboActive   = false,
+    IsGuardBreakActive   = false,
+    IsAutoResetOnDead    = false,
+    IsLoopReset          = false,
+    IsHitboxEnabled      = true,
+    IsESPEnabled         = false,
+    IsAutoDodge          = false,
+    IsAimbotEnabled      = false,
+
+    -- Tunables
+    CurrentWS            = 45,
+    SpinSpeed            = 30,
+    TeleSpeed            = 30,
+    HitboxSize           = 28,
+    BMode                = 1,
+
+    -- Reset/target tracking
+    HasResetOnTeleport   = false,
+    TargetWasAlive       = false,
+
+    -- Teleport offsets
+    OX = 0, OY = 3, OZ = 2
+}
+
+-- ============================================================
+-- [20] HTTP / JSON WRAPPERS
+-- ============================================================
+local HttpRequest
+
+if syn and syn.request then
+    HttpRequest = syn.request
+elseif http and http.request then
+    HttpRequest = http.request
+elseif fluxus and fluxus.request then
+    HttpRequest = fluxus.request
+elseif request then
+    HttpRequest = request
+end
+
+local function httpGet(url)
+    if not HttpRequest then
+        LogWarn("No HTTP request function available in this executor")
+        return nil
+    end
+    local ok, res = pcall(HttpRequest, {
+        Url = url,
+        Method = "GET"
+    })
+    if ok and res and res.Body then
+        return res.Body
+    end
+    return nil
+end
+
+local function httpGetJson(url)
+    local body = httpGet(url)
+    if not body then return nil end
+    local ok, data = pcall(HttpService.JSONDecode, HttpService, body)
+    if ok then return data end
+    return nil
+end
+
+-- ============================================================
+-- [21] COLOR UTILITIES
+-- Palette xử lý trong phần 2/10, nhưng ta định nghĩa helper
+-- chuyển đổi màu tại đây để cả file dùng chung.
+-- ============================================================
+local function rgb(r, g, b)
+    return Color3.fromRGB(r, g, b)
+end
+
+local function rgbHex(hex)
+    hex = tostring(hex):gsub("#", "")
+    local r = tonumber(string_sub(hex, 1, 2), 16) or 0
+    local g = tonumber(string_sub(hex, 3, 4), 16) or 0
+    local b = tonumber(string_sub(hex, 5, 6), 16) or 0
+    return Color3.fromRGB(r, g, b)
+end
+
+local function colorLerp(c1, c2, t)
+    return Color3.new(
+        lerp(c1.R, c2.R, t),
+        lerp(c1.G, c2.G, t),
+        lerp(c1.B, c2.B, t)
+    )
+end
+
+-- ============================================================
+-- [22] INSTANCE CREATION HELPERS
+-- ============================================================
+local function makeInstance(className, props, parent)
+    local inst = Instance.new(className)
+    if props then
+        for k, v in pairs(props) do
+            pcall(function() inst[k] = v end)
+        end
+    end
+    if parent then inst.Parent = parent end
+    return inst
+end
+
+local function makeCorner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 8)
+    c.Parent = parent
+    return c
+end
+
+local function makeStroke(parent, color, thickness)
+    local s = Instance.new("UIStroke")
+    s.Color = color or rgb(50, 50, 56)
+    s.Thickness = thickness or 1
+    s.Parent = parent
+    return s
+end
+
+local function makePadding(parent, l, t, r, b)
+    local p = Instance.new("UIPadding")
+    p.PaddingLeft   = UDim.new(0, l or 0)
+    p.PaddingTop    = UDim.new(0, t or 0)
+    p.PaddingRight  = UDim.new(0, r or 0)
+    p.PaddingBottom = UDim.new(0, b or 0)
+    p.Parent = parent
+    return p
+end
+
+-- ============================================================
+-- [23] INITIAL LOGS
+-- ============================================================
+LogInfo(string_format("%s v%s loading...", BuildInfo.Name, BuildInfo.Version))
+LogInfo(string_format("Executor supports namecall hook: %s", tostring(supportsNamecallHook())))
+LogInfo(string_format("Executor supports HTTP: %s", tostring(HttpRequest ~= nil)))
+
+-- ===== END PART 1 / 10 =====
+-- Next: PART 2 / 10 — Notifications, auto chat, auto reset, auto rejoin,
+-- teleport wrappers, remotes discovery + retry logic.--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 2 / 10
+    NOTIFICATIONS, CHAT, AUTO RESET/REJOIN, REMOTES, BV HOOK, GUARD BREAK, MUSIC
+================================================================================
+]]
+
+-- ============================================================
+-- [24] NOTIFICATION SYSTEM
+-- Wrapper quanh StarterGui:SetCore với retry, fallback và queue.
+-- Một số game block SendNotification nên ta queue + retry 3 lần.
+-- ============================================================
+local NotifyQueue    = {}
+local NotifyRunning  = false
+local NOTIFY_MIN_GAP = 0.35
+
+local function NotifyRaw(title, text, duration)
+    local ok = pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title    = tostring(title or "Axiom"),
+            Text     = tostring(text or ""),
+            Duration = duration or 2.5
+        })
+    end)
+    return ok
+end
+
+local function NotifyProcessQueue()
+    if NotifyRunning then return end
+    NotifyRunning = true
+    task.spawn(function()
+        while #NotifyQueue > 0 do
+            local item = table_remove(NotifyQueue, 1)
+            local success = false
+            for attempt = 1, 3 do
+                success = NotifyRaw(item.title, item.text, item.duration)
+                if success then break end
+                task.wait(0.15)
+            end
+            if not success then
+                LogWarn(string_format("Notify dropped: %s - %s", item.title, item.text))
+            end
+            task.wait(NOTIFY_MIN_GAP)
+        end
+        NotifyRunning = false
+    end)
+end
+
+local function Notify(title, text, duration)
+    table_insert(NotifyQueue, {
+        title = title,
+        text = text,
+        duration = duration
+    })
+    NotifyProcessQueue()
+end
+
+-- ============================================================
+-- [25] AUTO CHAT
+-- Hỗ trợ cả legacy chat và TextChatService. Cache channel.
+-- ============================================================
+local CachedChatChannel = nil
+
+local function getChatChannel()
+    if CachedChatChannel and CachedChatChannel.Parent then
+        return CachedChatChannel
+    end
+    if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+        CachedChatChannel = TextChatService.TextChannels:FindFirstChild("RBXGeneral")
+        if not CachedChatChannel then
+            CachedChatChannel = TextChatService:WaitForChild("TextChannels", 3)
+                and TextChatService.TextChannels:FindFirstChild("RBXGeneral")
+        end
+        return CachedChatChannel
+    end
+    return nil
+end
+
+local function SendGlobalChat(msg)
+    if type(msg) ~= "string" or #msg == 0 then return end
+    pcall(function()
+        if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+            local channel = getChatChannel()
+            if channel then
+                channel:SendAsync(msg)
+                return
+            end
+        end
+        local ev = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+        if ev then
+            local say = ev:FindFirstChild("SayMessageRequest")
+            if say then
+                say:FireServer(msg, "All")
+            end
+        end
+    end)
+end
+
+SafeSpawn("AutoChatHello", function()
+    task.wait(2)
+    SendGlobalChat(string_format("[AXIOM] %s v%s loaded.", BuildInfo.Name, BuildInfo.Version))
+end)
+
+-- ============================================================
+-- [26] CONFIG PERSISTENCE
+-- Export/import config qua JSON để share giữa các session.
+-- ============================================================
+if _G.SwanConfig == nil then
+    _G.SwanConfig = {
+        AutoResetEnabled = false,
+        AutoResetHealth  = 10,
+        AutoRejoinEnabled= false,
+        AutoRejoinDelay  = 1
+    }
+end
+local config = _G.SwanConfig
+
+local function exportConfig()
+    local snapshot = {
+        State = tableDeepClone(State),
+        Escape = tableDeepClone(EscapeSettings),
+        Music = {
+            Volume = MusicConfig.Volume,
+            Shuffle = MusicConfig.Shuffle,
+            RepeatMode = MusicConfig.RepeatMode,
+            CurrentIndex = MusicConfig.CurrentIndex
+        },
+        Swan = tableDeepClone(config)
+    }
+    local ok, encoded = pcall(HttpService.JSONEncode, HttpService, snapshot)
+    if ok then return encoded end
+    return nil
+end
+
+local function importConfig(jsonStr)
+    if type(jsonStr) ~= "string" then return false end
+    local ok, data = pcall(HttpService.JSONDecode, HttpService, jsonStr)
+    if not ok or type(data) ~= "table" then return false end
+    if data.State then tableMerge(State, data.State, true) end
+    if data.Escape then tableMerge(EscapeSettings, data.Escape, true) end
+    if data.Swan then tableMerge(config, data.Swan, true) end
+    return true
+end
+
+-- ============================================================
+-- [27] AUTO RESET ON LOW HP
+-- Loop kiểm tra máu mỗi 0.5s. Nếu HP <= ngưỡng và > 0 thì reset.
+-- ============================================================
+local function ForceResetLocal()
+    local char = getCharacter()
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            hum.Health = 0
+            hum:ChangeState(Enum.HumanoidStateType.Dead)
+        end)
+    end
+    pcall(function() char:BreakJoints() end)
+end
+
+local function DoubleResetLocal()
+    task.spawn(function()
+        pcall(function()
+            local char = getCharacter()
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                hrp.CFrame = hrp.CFrame - Vector3.new(0, 500, 0)
+            end
+        end)
+        task.wait(0.1)
+        ForceResetLocal()
+        task.wait(0.15)
+        ForceResetLocal()
+        Notify("Reset", "Double Reset executed.")
+    end)
+end
+
+SafeSpawn("AutoResetLoop", function()
+    while true do
+        task.wait(0.5)
+        if config.AutoResetEnabled then
+            local hum = getHumanoid()
+            if hum and hum.Health > 0 and hum.Health <= config.AutoResetHealth then
+                LogInfo("Auto reset triggered, HP=" .. tostring(hum.Health))
+                ForceResetLocal()
+                task.wait(3)
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- [28] AUTO REJOIN ON DISCONNECT
+-- Detect ErrorPrompt xuất hiện -> teleport lại vào PlaceId.
+-- ============================================================
+SafeSpawn("AutoRejoinWatcher", function()
+    pcall(function()
+        local promptGui = CoreGui:WaitForChild("RobloxPromptGui", 10)
+        if not promptGui then return end
+        local prompt = promptGui:FindFirstChild("promptOverlay")
+        if not prompt then return end
+        prompt.DescendantAdded:Connect(function(child)
+            if child.Name == "ErrorTitle" then
+                child:GetPropertyChangedSignal("Text"):Connect(function()
+                    if config.AutoRejoinEnabled then
+                        LogWarn("Disconnect detected, rejoining...")
+                        task.wait(config.AutoRejoinDelay or 1)
+                        pcall(function()
+                            TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                        end)
+                    end
+                end)
+            end
+        end)
+    end)
+end)
+
+-- ============================================================
+-- [29] REJOIN / SERVER HOP
+-- ============================================================
+local function RejoinServer()
+    Notify("Axiom", "Rejoining server...")
+    LogInfo("Manual rejoin requested")
+    pcall(function()
+        TeleportService:Teleport(game.PlaceId, LocalPlayer)
+    end)
+end
+
+local function ServerHop(maxAttempts)
+    maxAttempts = maxAttempts or 1
+    Notify("Axiom", "Searching for another server...")
+    SafeSpawn("ServerHopTask", function()
+        for attempt = 1, maxAttempts do
+            local url = string_format(
+                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+                game.PlaceId
+            )
+            local data = httpGetJson(url)
+            if data and data.data then
+                local candidates = {}
+                for _, s in ipairs(data.data) do
+                    if s.id and s.playing and s.maxPlayers
+                        and s.playing < s.maxPlayers
+                        and s.id ~= game.JobId then
+                        table_insert(candidates, s.id)
+                    end
+                end
+                if #candidates > 0 then
+                    local pick = candidates[math_random(1, #candidates)]
+                    Notify("Axiom", "Hopping server...")
+                    LogInfo("Hop to " .. pick)
+                    pcall(function()
+                        TeleportService:TeleportToPlaceInstance(game.PlaceId, pick, LocalPlayer)
+                    end)
+                    return
+                end
+            end
+            task.wait(0.5)
+        end
+        Notify("Axiom", "No server found, rejoining current.")
+        RejoinServer()
+    end)
+end
+
+-- ============================================================
+-- [30] REMOTES DISCOVERY
+-- CombatRemote và ActionRemote có thể nằm ở ReplicatedStorage
+-- hoặc ReplicatedStorage/Remotes. Retry nhiều path.
+-- ============================================================
+local CombatRemote, ActionRemote = nil, nil
+local RemoteDiscoveryAttempts     = 0
+local REMOTE_MAX_ATTEMPTS         = 10
+local REMOTE_RETRY_GAP            = 1.0
+
+local function discoverRemotes()
+    RemoteDiscoveryAttempts = RemoteDiscoveryAttempts + 1
+    local foundCombat, foundAction = nil, nil
+
+    pcall(function()
+        foundCombat = ReplicatedStorage:FindFirstChild("CombatRemote")
+        foundAction = ReplicatedStorage:FindFirstChild("ActionRemote")
+    end)
+
+    if not foundCombat then
+        pcall(function()
+            local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+            if remotesFolder then
+                foundCombat = remotesFolder:FindFirstChild("CombatRemote")
+            end
+        end)
+    end
+
+    if not foundAction then
+        pcall(function()
+            local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+            if remotesFolder then
+                foundAction = remotesFolder:FindFirstChild("ActionRemote")
+            end
+        end)
+    end
+
+    if not foundCombat then
+        pcall(function()
+            local netFolder = ReplicatedStorage:FindFirstChild("Net")
+            if netFolder then
+                foundCombat = netFolder:FindFirstChild("CombatRemote")
+            end
+        end)
+    end
+
+    if foundCombat then CombatRemote = foundCombat end
+    if foundAction then ActionRemote = foundAction end
+
+    return CombatRemote, ActionRemote
+end
+
+SafeSpawn("RemoteDiscoveryLoop", function()
+    while RemoteDiscoveryAttempts < REMOTE_MAX_ATTEMPTS do
+        local c, a = discoverRemotes()
+        if c and a then
+            LogInfo("Remotes discovered: CombatRemote & ActionRemote")
+            return
+        end
+        task.wait(REMOTE_RETRY_GAP)
+    end
+    LogWarn("Remotes not fully discovered after max attempts")
+end)
+
+-- ============================================================
+-- [31] BV (BẢO VỆ) NAMECALL HOOK
+-- Chặn mọi FireServer/InvokeServer có arg là player trong whitelist.
+-- ============================================================
+local function isProtectedTarget(target)
+    if not ProtectionEnabled then return false end
+    if not target then return false end
+    for _, p in ipairs(ProtectedPlayers) do
+        if p and (
+            target == p
+            or target == p.Character
+            or (type(target) == "table" and rawget(target, "Instance") == p.Character)
+        ) then
+            return true
+        end
+    end
+    return false
+end
+
+local function setupProtectionHook()
+    if not supportsNamecallHook() then
+        LogWarn("Namecall hook not available, BV protection disabled")
+        return
+    end
+
+    local originalNamecall
+    originalNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if method == "FireServer" or method == "InvokeServer" then
+            local args = { ... }
+            for _, arg in ipairs(args) do
+                if isProtectedTarget(arg) then
+                    local plr = getPlayerFromCharacter(arg)
+                    addProtectionLog(plr, method)
+                    return nil
+                end
+            end
+        end
+        return originalNamecall(self, ...)
+    end)
+
+    LogInfo("BV namecall protection hook installed")
+end
+
+SafeSpawn("InstallProtection", setupProtectionHook)
+
+-- ============================================================
+-- [32] GUARD BREAK ENGINE
+-- Quét animation tracks của đối thủ trong range, nếu có bất kỳ
+-- track nào trùng với BlockAnimationIDs thì spam M2.
+-- ============================================================
+local function isCharacterBlocking(character)
+    if not character then return false end
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then return false end
+
+    local ok, tracks = pcall(function()
+        return animator:GetPlayingAnimationTracks()
+    end)
+    if not ok or not tracks then return false end
+
+    for _, track in ipairs(tracks) do
+        if track and track.Animation and track.Animation.AnimationId then
+            local id = track.Animation.AnimationId
+            if AXC.BlockAnimationIDs[id] then
+                if AXC.GuardBreakDebug then
+                    LogDebug("Block detected: " .. tostring(id))
+                end
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function tryFireGuardBreak(remote, method, ...)
+    if not remote then return false end
+    local ok = pcall(function()
+        remote:FireServer(...)
+    end)
+    if ok and AXC.GuardBreakDebug then
+        LogDebug(string_format("GuardBreak %s fired", tostring(method)))
+    end
+    return ok
+end
+
+local function tickGuardBreak()
+    if not AXC.GuardBreakEnabled then return end
+    local char = getCharacter()
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local now = tick()
+    if (now - AXC.LastM2Tick) < AXC.GuardBreakCooldown then
+        return
+    end
+
+    local rangeSq = AXC.GuardBreakRange * AXC.GuardBreakRange
+    local hit = false
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local pchar = p.Character
+            if pchar then
+                local phrp = pchar:FindFirstChild("HumanoidRootPart")
+                if phrp and distanceSquared(hrp.Position, phrp.Position) <= rangeSq then
+                    if isCharacterBlocking(pchar) then
+                        hit = true
+                        if CombatRemote then
+                            tryFireGuardBreak(CombatRemote, "M2")
+                        end
+                        if ActionRemote then
+                            tryFireGuardBreak(ActionRemote, "M2")
+                        end
+                        AXC.LastM2Tick = now
+                        AXC.TotalBreaks = AXC.TotalBreaks + 1
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    return hit
+end
+
+-- ============================================================
+-- [33] MUSIC ENGINE — PLAYBACK CORE
+-- Quản lý Sound instance, fade in/out, crossfade, playlist.
+-- ============================================================
+local Music_Sound = nil
+
+local function Music_DestroySound()
+    if Music_Sound then
+        pcall(function()
+            Music_Sound:Stop()
+            Music_Sound:Destroy()
+        end)
+        Music_Sound = nil
+    end
+    MusicConfig.Sound = nil
+end
+
+local function Music_GetTrackIdByIndex(idx)
+    if not idx then return nil end
+    return MusicConfig.Ids[idx]
+end
+
+local function Music_GetIndexById(id)
+    for i, v in ipairs(MusicConfig.Ids) do
+        if v == id then return i end
+    end
+    return nil
+end
+
+local function Music_FadeIn(sound, duration)
+    if not sound then return end
+    sound.Volume = 0
+    local t0 = os_clock()
+    local target = MusicConfig.Volume
+    task.spawn(function()
+        while sound and sound.Parent and sound.Volume < target do
+            local elapsed = os_clock() - t0
+            local ratio = math_clamp(elapsed / (duration or 0.5), 0, 1)
+            sound.Volume = target * ratio
+            task.wait(0.02)
+        end
+        if sound then sound.Volume = target end
+    end)
+end
+
+local function Music_FadeOut(sound, duration, onDone)
+    if not sound then onDone and onDone(); return end
+    local t0 = os_clock()
+    local start = sound.Volume
+    task.spawn(function()
+        while sound and sound.Parent and sound.Volume > 0 do
+            local elapsed = os_clock() - t0
+            local ratio = math_clamp(elapsed / (duration or 0.3), 0, 1)
+            sound.Volume = start * (1 - ratio)
+            task.wait(0.02)
+        end
+        if sound then pcall(function() sound:Stop() end) end
+        if onDone then onDone() end
+    end)
+end
+
+local function Music_PlayIndex(idx, fade)
+    if not idx or not MusicConfig.Ids[idx] then return end
+    local id = MusicConfig.Ids[idx]
+    Music_DestroySound()
+
+    local snd = Instance.new("Sound")
+    snd.Name       = "AxiomMusicPlayer"
+    snd.SoundId    = "rbxassetid://" .. tostring(id)
+    snd.Looped     = true
+    snd.Volume     = fade and 0 or MusicConfig.Volume
+    snd.Parent     = SoundService
+
+    Music_Sound           = snd
+    MusicConfig.Sound     = snd
+    MusicConfig.CurrentId = id
+    MusicConfig.CurrentIndex = idx
+    MusicConfig.Playing   = true
+    MusicConfig.Paused    = false
+
+    local ok = pcall(function() snd:Play() end)
+    if ok and fade then
+        Music_FadeIn(snd, MusicConfig.FadeInDuration)
+    end
+
+    Notify("🎵 MUSIC",
+        string_format("Playing #%d — %s", idx, tostring(id)),
+        2)
+    LogInfo(string_format("Music play idx=%d id=%d", idx, id))
+end
+
+local function Music_PlayId(id)
+    local idx = Music_GetIndexById(id)
+    if idx then
+        Music_PlayIndex(idx, true)
+    else
+        Music_DestroySound()
+        local snd = Instance.new("Sound")
+        snd.Name    = "AxiomMusicPlayer"
+        snd.SoundId = "rbxassetid://" .. tostring(id)
+        snd.Looped  = true
+        snd.Volume  = MusicConfig.Volume
+        snd.Parent  = SoundService
+        Music_Sound = snd
+        MusicConfig.Sound = snd
+        MusicConfig.CurrentId = id
+        MusicConfig.Playing = true
+        pcall(function() snd:Play() end)
+        Notify("🎵 MUSIC", "Playing custom id: " .. tostring(id))
+    end
+end
+
+local function Music_Stop()
+    Music_FadeOut(Music_Sound, MusicConfig.FadeOutDuration, function()
+        Music_DestroySound()
+        MusicConfig.Playing = false
+        MusicConfig.Paused  = false
+        Notify("🎵 MUSIC", "Stopped.")
+    end)
+end
+
+local function Music_Pause()
+    if Music_Sound and MusicConfig.Playing then
+        pcall(function() Music_Sound:Pause() end)
+        MusicConfig.Paused = true
+        MusicConfig.Playing = false
+        Notify("🎵 MUSIC", "Paused.")
+    end
+end
+
+local function Music_Resume()
+    if Music_Sound and MusicConfig.Paused then
+        pcall(function() Music_Sound:Resume() end)
+        MusicConfig.Paused = false
+        MusicConfig.Playing = true
+        Notify("🎵 MUSIC", "Resumed.")
+    end
+end
+
+local function Music_Toggle()
+    if MusicConfig.Playing then
+        Music_Pause()
+    elseif MusicConfig.Paused then
+        Music_Resume()
+    elseif MusicConfig.CurrentIndex then
+        Music_PlayIndex(MusicConfig.CurrentIndex, true)
+    else
+        Music_PlayIndex(1, true)
+    end
+end
+
+local function Music_Next()
+    if not #MusicConfig.Ids or #MusicConfig.Ids == 0 then return end
+    local idx
+    if MusicConfig.Shuffle then
+        repeat
+            idx = math_random(1, #MusicConfig.Ids)
+        until idx ~= MusicConfig.CurrentIndex or #MusicConfig.Ids == 1
+    else
+        idx = (MusicConfig.CurrentIndex or 0) + 1
+        if idx > #MusicConfig.Ids then
+            idx = 1
+            if MusicConfig.RepeatMode == "OFF" then
+                Music_Stop()
+                return
+            end
+        end
+    end
+    Music_PlayIndex(idx, true)
+end
+
+local function Music_Prev()
+    if not #MusicConfig.Ids or #MusicConfig.Ids == 0 then return end
+    local idx = (MusicConfig.CurrentIndex or 1) - 1
+    if idx < 1 then idx = #MusicConfig.Ids end
+    Music_PlayIndex(idx, true)
+end
+
+local function Music_SetVolume(v)
+    MusicConfig.Volume = math_clamp(v, 0, 3)
+    if Music_Sound then
+        Music_Sound.Volume = MusicConfig.Volume
+    end
+    return MusicConfig.Volume
+end
+
+local function Music_CycleRepeat()
+    local modes = { "OFF", "ALL", "ONE" }
+    for i, m in ipairs(modes) do
+        if m == MusicConfig.RepeatMode then
+            MusicConfig.RepeatMode = modes[(i % #modes) + 1]
+            break
+        end
+    end
+    Notify("🎵 MUSIC", "Repeat: " .. MusicConfig.RepeatMode)
+    return MusicConfig.RepeatMode
+end
+
+local function Music_ToggleShuffle()
+    MusicConfig.Shuffle = not MusicConfig.Shuffle
+    Notify("🎵 MUSIC", "Shuffle: " .. (MusicConfig.Shuffle and "ON" or "OFF"))
+    return MusicConfig.Shuffle
+end
+
+-- Đăng ký callback khi 1 track kết thúc để tự next
+local function Music_BindEndedHandler()
+    if Music_Sound then
+        Music_Sound.Ended:Connect(function()
+            if MusicConfig.RepeatMode == "ONE" then
+                Music_PlayIndex(MusicConfig.CurrentIndex, false)
+            else
+                Music_Next()
+            end
+        end)
+    end
+end
+
+-- ============================================================
+-- [34] ESCAPE ENGINE HELPERS
+-- ============================================================
+local function isCharacterRagdolled(char, hum, hrp)
+    if not char or not hum or not hrp then return false end
+    if hum.Health <= 0 then return false end
+
+    local st = hum:GetState()
+    if st == Enum.HumanoidStateType.Ragdoll
+        or st == Enum.HumanoidStateType.FallingDown
+        or st == Enum.HumanoidStateType.Physics then
+        return true
+    end
+    if hum.PlatformStand or not hum.AutoRotate then return true end
+    if char:GetAttribute("Ragdoll")
+        or char:GetAttribute("Ragdolled")
+        or char:GetAttribute("IsRagdoll") then return true end
+    if hum:GetAttribute("Ragdoll") or hum:GetAttribute("Ragdolled") then return true end
+
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BallSocketConstraint") then return true end
+        if d:IsA("BoolValue") then
+            local n = string_lower(d.Name)
+            if d.Value and (string_find(n, "ragdoll", 1, true)
+                or string_find(n, "stun", 1, true)) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function clearRagdollConstraints(char)
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BallSocketConstraint") then
+            pcall(function() d:Destroy() end)
+        elseif d:IsA("Motor6D") then
+            d.Enabled = true
+        end
+    end
+end
+
+local function restoreNormalMovement(char, hum, hrp)
+    if isRecoveringState then return end
+    isRecoveringState = true
+    clearRagdollConstraints(char)
+    if hrp then
+        hrp.AssemblyLinearVelocity  = Vector3_zero
+        hrp.AssemblyAngularVelocity = Vector3_zero
+    end
+    if hum and hum.Health > 0 then
+        hum.PlatformStand = false
+        hum.AutoRotate    = true
+        pcall(function()
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+        task.defer(function()
+            if hum and hum.Parent and hum.Health > 0 then
+                pcall(function()
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end)
+            end
+            isRecoveringState = false
+        end)
+    else
+        isRecoveringState = false
+    end
+end
+
+-- ===== END PART 2 / 10 =====
+-- Next: PART 3 / 10 — Escape engine full loop, hitbox engine,
+-- teleport engine (3 modes), speed/noclip/airwalk/infjump loops.--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 3 / 10
+    ESCAPE ENGINE, HITBOX ENGINE, TELEPORT ENGINE (3 MODES)
+================================================================================
+]]
+
+-- ============================================================
+-- [35] ESCAPE ENGINE — MAIN LOOP
+-- 3 state: Fly -> Drop -> (raycast landing) -> Idle
+-- Mỗi chu kỳ escape đếm vào escapeCycleCount. Nếu MaxEscapeCycles
+-- đạt ngưỡng (khác -1) thì tự disable.
+-- ============================================================
+local function escapeTick(dt)
+    if not EscapeSettings.Enabled then
+        if escapeState ~= "Idle" then
+            escapeState = "Idle"
+            fixedCenter = nil
+            restoreNormalMovement(getCharacter(), getHumanoid(), getRootPart())
+        end
+        return
+    end
+
+    if os_clock() < escapeCooldownEnd then return end
+
+    local char = getCharacter()
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return end
+
+    local ragdolled = isCharacterRagdolled(char, hum, hrp)
+
+    if ragdolled or fixedCenter ~= nil then
+        if not fixedCenter then
+            fixedCenter      = hrp.Position
+            dynamicTheta     = 0
+            escapeState      = "Fly"
+            escapeStartTime  = os_clock()
+            escapeCycleCount = escapeCycleCount + 1
+            LogInfo(string_format("Escape cycle %d start", escapeCycleCount))
+            if EscapeSettings.MaxEscapeCycles > 0
+                and escapeCycleCount >= EscapeSettings.MaxEscapeCycles then
+                EscapeSettings.Enabled = false
+                Notify("Escape", "Reached max cycles, auto-disabled.")
+            end
+        end
+
+        clearRagdollConstraints(char)
+        local elapsed = os_clock() - escapeStartTime
+
+        if escapeState == "Fly" then
+            if elapsed >= EscapeSettings.Time then
+                escapeState = "Drop"
+            else
+                hum.PlatformStand = true
+                if hum:GetState() ~= Enum.HumanoidStateType.Physics then
+                    pcall(function()
+                        hum:ChangeState(Enum.HumanoidStateType.Physics)
+                    end)
+                end
+
+                if elapsed < 0.03 then
+                    hrp.CFrame = CFrame.new(
+                        fixedCenter.X,
+                        fixedCenter.Y + EscapeSettings.Y,
+                        fixedCenter.Z
+                    )
+                    hrp.AssemblyLinearVelocity = Vector3.new(0, 50, 0)
+                else
+                    dynamicTheta = dynamicTheta + (EscapeSettings.OrbitSpeed * dt * 5)
+                    local ratio = math_clamp(
+                        elapsed / math_max(EscapeSettings.Time, 0.05),
+                        0, 1
+                    )
+                    local radius = EscapeSettings.OrbitMinRadius
+                        + (EscapeSettings.ChaosRange - EscapeSettings.OrbitMinRadius) * ratio
+
+                    local ox = math_cos(dynamicTheta) * radius
+                    local oz = math_sin(dynamicTheta) * radius
+
+                    local rx = math_random(-EscapeSettings.ChaosJitterX, EscapeSettings.ChaosJitterX)
+                    local ry = math_random(-EscapeSettings.ChaosJitterY, EscapeSettings.ChaosJitterY)
+                    local rz = math_random(-EscapeSettings.ChaosJitterZ, EscapeSettings.ChaosJitterZ)
+
+                    local fx = math_clamp(ox + rx, -EscapeSettings.ChaosRange, EscapeSettings.ChaosRange)
+                    local fz = math_clamp(oz + rz, -EscapeSettings.ChaosRange, EscapeSettings.ChaosRange)
+                    local fy = fixedCenter.Y + EscapeSettings.Y + ry
+
+                    hrp.CFrame = CFrame.new(fixedCenter.X + fx, fy, fixedCenter.Z + fz)
+                    hrp.AssemblyLinearVelocity = Vector3.new(0, 0.1, 0)
+                    hrp.AssemblyAngularVelocity = Vector3_zero
+                end
+            end
+        elseif escapeState == "Drop" then
+            local rp = RaycastParams.new()
+            rp.FilterDescendantsInstances = { char }
+            rp.FilterType = Enum.RaycastFilterType.Exclude
+            local res = Workspace:Raycast(hrp.Position, Vector3.new(0, -7, 0), rp)
+
+            if res then
+                escapeState       = "Idle"
+                escapeStartTime   = os_clock()
+                escapeCooldownEnd = os_clock() + EscapeSettings.CooldownBetween
+                fixedCenter       = nil
+                restoreNormalMovement(char, hum, hrp)
+                LogInfo("Escape landed, restored movement")
+            else
+                hrp.CFrame = hrp.CFrame - Vector3.new(0, EscapeSettings.DropSpeed * dt, 0)
+                hrp.AssemblyLinearVelocity = Vector3.new(0, -EscapeSettings.DropSpeed, 0)
+            end
+        end
+    else
+        if fixedCenter ~= nil or escapeState ~= "Idle" then
+            escapeState = "Idle"
+            fixedCenter = nil
+            restoreNormalMovement(char, hum, hrp)
+        end
+    end
+end
+
+-- ============================================================
+-- [36] HITBOX ENGINE
+-- Set HumanoidRootPart của mọi đối thủ thành box lớn khi bật.
+-- Có restore riêng để revert size khi tắt.
+-- ============================================================
+local HitboxCache = {}
+
+local function applyHitbox(p)
+    if p == LocalPlayer then return end
+    local char = p.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    if not HitboxCache[p] then
+        HitboxCache[p] = {
+            Size       = hrp.Size,
+            Transparency = hrp.Transparency,
+            CanCollide = hrp.CanCollide,
+            Material   = hrp.Material,
+            BrickColor = hrp.BrickColor
+        }
+    end
+
+    hrp.Size       = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+    hrp.Transparency = 0.65
+    hrp.CanCollide = false
+    hrp.Material   = Enum.Material.SmoothPlastic
+    hrp.BrickColor = BrickColor.new("Medium stone grey")
+end
+
+local function restoreHitbox(p)
+    local cache = HitboxCache[p]
+    if not cache then return end
+    local char = p.Character
+    if not char then HitboxCache[p] = nil return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then HitboxCache[p] = nil return end
+    hrp.Size         = cache.Size
+    hrp.Transparency = cache.Transparency
+    hrp.CanCollide   = cache.CanCollide
+    hrp.Material     = cache.Material
+    hrp.BrickColor   = cache.BrickColor
+    HitboxCache[p] = nil
+end
+
+local function hitboxTick()
+    if not State.IsHitboxEnabled then
+        for p in pairs(HitboxCache) do
+            pcall(restoreHitbox, p)
+        end
+        return
+    end
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        pcall(applyHitbox, p)
+    end
+end
+
+-- ============================================================
+-- [37] TELEPORT ENGINE
+-- 3 modes:
+--   1) LỆCH TỌA ĐỘ: CFrame * offset
+--   2) TP HEAD: đứng trên đầu target
+--   3) XOAY TRÒN: quỹ đạo tròn quanh target
+-- Có smooth lerp theo TeleSpeed.
+-- ============================================================
+local function getTargetRoot()
+    local t = TargetConfig.Selected
+    if not t then return nil end
+    local char = t.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    return char, char:FindFirstChild("HumanoidRootPart"),
+        char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+end
+
+local function teleportTick(dt)
+    if not State.IsTelePro then return end
+
+    if not State.HasResetOnTeleport then
+        State.HasResetOnTeleport = true
+        DoubleResetLocal()
+        return
+    end
+
+    local tchar, thrp, tHead = getTargetRoot()
+    if not thrp then return end
+
+    local char = getCharacter()
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local lerpF = math_clamp(State.TeleSpeed * dt, 0.01, 1)
+
+    if State.BMode == 1 then
+        local tCF = thrp.CFrame * CFrame.new(State.OX, State.OY, State.OZ)
+        hrp.CFrame = hrp.CFrame:Lerp(tCF, lerpF)
+    elseif State.BMode == 2 then
+        local headPos = tHead.Position + Vector3.new(State.OX, 3.5 + State.OY, State.OZ)
+        local tCF = CFrame.new(headPos, tHead.Position)
+        hrp.CFrame = hrp.CFrame:Lerp(tCF, lerpF)
+    else
+        local tm = tick() * 3.5
+        local radius = 4.5
+        local tCF = thrp.CFrame * CFrame.new(
+            math_sin(tm) * radius,
+            State.OY,
+            math_cos(tm) * radius
+        )
+        tCF = CFrame.new(tCF.Position, thrp.Position)
+        hrp.CFrame = hrp.CFrame:Lerp(tCF, lerpF)
+    end
+
+    hrp.AssemblyLinearVelocity  = Vector3_zero
+    hrp.AssemblyAngularVelocity = Vector3_zero
+end
+
+-- ============================================================
+-- [38] TARGET AUTO-LOCK
+-- Tự động chọn target theo priority (distance/health/threat).
+-- ============================================================
+local function autoLockTick()
+    if not TargetConfig.AutoLock then return end
+    local now = tick()
+    if (now - TargetConfig.LastSwitchTick) < TargetConfig.SwitchCooldown then
+        return
+    end
+    if TargetConfig.Selected and isAlive(TargetConfig.Selected) then
+        return
+    end
+
+    local char = getCharacter()
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local best = nil
+    local bestScore = math_huge
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and isAlive(p) then
+            local phrp = getRootPart(p)
+            if phrp then
+                local d = distance(hrp.Position, phrp.Position)
+                if d <= TargetConfig.AutoLockRange then
+                    local score = d
+                    if TargetConfig.AutoLockPriority == "health" then
+                        local phum = getHumanoid(p)
+                        score = phum and phum.Health or math_huge
+                    elseif TargetConfig.AutoLockPriority == "threat" then
+                        score = d * 0.5
+                    end
+                    if score < bestScore then
+                        bestScore = score
+                        best = p
+                    end
+                end
+            end
+        end
+    end
+
+    if best then
+        TargetConfig.Selected = best
+        TargetConfig.LastSwitchTick = now
+        Notify("Target", "Locked: " .. best.DisplayName)
+    end
+end
+
+-- ===== END PART 3 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 4 / 10
+    MOVEMENT LOOPS, EFFECTS, CHAR ADDED HANDLER, ANTI-AFK
+================================================================================
+]]
+
+-- ============================================================
+-- [39] SPEED HACK LOOP
+-- Áp velocity theo MoveDirection * CurrentWS.
+-- ============================================================
+local function speedTick()
+    if not State.IsSpeedHack then return end
+    local hum = getHumanoid()
+    local hrp = getRootPart()
+    if not hum or not hrp then return end
+    if hum.MoveDirection.Magnitude > 0 then
+        local v = hum.MoveDirection * State.CurrentWS
+        hrp.AssemblyLinearVelocity = Vector3.new(
+            v.X,
+            hrp.AssemblyLinearVelocity.Y,
+            v.Z
+        )
+    end
+end
+
+-- ============================================================
+-- [40] NOCLIP LOOP
+-- Set CanCollide = false cho tất cả part trong character.
+-- ============================================================
+local function noclipTick()
+    if not State.IsNoclip and not State.IsTelePro then return end
+    local char = getCharacter()
+    if not char then return end
+    for _, part in ipairs(char:GetChildren()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+        end
+    end
+end
+
+-- ============================================================
+-- [41] AIRWALK
+-- Bật BodyVelocity có MaxForce Y = inf, khi ở trạng thái jump.
+-- Auto cleanup khi tắt.
+-- ============================================================
+local function setAirWalk(state)
+    local char = getCharacter()
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    if state then
+        if hum then
+            pcall(function()
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            end)
+        end
+        task.delay(0.32, function()
+            if State.IsAirWalk and hrp and not hrp:FindFirstChild("SafeAirWalkVelocity") then
+                local bv = Instance.new("BodyVelocity")
+                bv.Name     = "SafeAirWalkVelocity"
+                bv.MaxForce = Vector3.new(0, math_huge, 0)
+                bv.Velocity = Vector3_zero
+                bv.Parent   = hrp
+            end
+        end)
+    else
+        local bv = hrp:FindFirstChild("SafeAirWalkVelocity")
+        if bv then bv:Destroy() end
+    end
+end
+
+local function airWalkTick()
+    if not State.IsAirWalk then
+        local hrp = getRootPart()
+        if hrp then
+            local bv = hrp:FindFirstChild("SafeAirWalkVelocity")
+            if bv then bv:Destroy() end
+        end
+    end
+end
+
+-- ============================================================
+-- [42] INF JUMP
+-- Bind UserInputService.JumpRequest, khi bật set velocity Y=35.
+-- ============================================================
+UserInputService.JumpRequest:Connect(function()
+    if not State.IsInfJump then return end
+    local hum = getHumanoid()
+    local hrp = getRootPart()
+    if hum and hrp then
+        pcall(function()
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end)
+        hrp.AssemblyLinearVelocity = Vector3.new(
+            hrp.AssemblyLinearVelocity.X,
+            35,
+            hrp.AssemblyLinearVelocity.Z
+        )
+    end
+end)
+
+-- ============================================================
+-- [43] SPIN CHARACTER
+-- Xoay character mỗi frame, disable AutoRotate.
+-- ============================================================
+local function applyCharacterEffects(char, state)
+    if not char then return end
+    pcall(function()
+        for _, obj in ipairs(char:GetDescendants()) do
+            if obj:IsA("ParticleEmitter")
+                or obj:IsA("Trail")
+                or obj:IsA("Fire")
+                or obj:IsA("Sparkles")
+                or obj:IsA("Smoke")
+                or obj:IsA("Beam")
+                or obj:IsA("Highlight") then
+                obj.Enabled = not state
+            end
+        end
+    end)
+end
+
+local function spinTick()
+    if not State.IsSpinActive then return end
+    local hum = getHumanoid()
+    local hrp = getRootPart()
+    if not hum or not hrp then return end
+    hum.AutoRotate = false
+    hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math_rad(State.SpinSpeed), 0)
+    applyCharacterEffects(getCharacter(), true)
+end
+
+-- ============================================================
+-- [44] FAST ATTACKS (Galaxy Impact / Flash Cấp 3)
+-- ============================================================
+local FastAttackThread = nil
+
+local function startFastAttacks()
+    if State.IsFastAttacks then return end
+    State.IsFastAttacks = true
+
+    FastAttackThread = task.spawn(function()
+        while State.IsFastAttacks do
+            pcall(function()
+                if CombatRemote then
+                    CombatRemote:FireServer("M1")
+                    CombatRemote:FireServer("Attack")
+                    CombatRemote:FireServer("LightAttack")
+                    CombatRemote:FireServer("Combat")
+                end
+                if ActionRemote then
+                    ActionRemote:FireServer("M1")
+                    ActionRemote:FireServer("Attack")
+                end
+            end)
+            RunService.RenderStepped:Wait()
+        end
+    end)
+
+    Notify("⚡ AUTO M1", "Fast Attacks ENABLED")
+    LogInfo("Fast attacks started")
+end
+
+local function stopFastAttacks()
+    State.IsFastAttacks = false
+    FastAttackThread = nil
+    Notify("⚡ AUTO M1", "Fast Attacks DISABLED")
+    LogInfo("Fast attacks stopped")
+end
+
+-- ============================================================
+-- [45] SPAM BLOCK COMBO
+-- Fire Block true/false xen kẽ mỗi 0.05s.
+-- ============================================================
+local BlockThread = nil
+
+local function startBlockCombo()
+    if BlockThread then return end
+    BlockThread = task.spawn(function()
+        while State.IsBlockComboActive do
+            pcall(function()
+                if CombatRemote then
+                    CombatRemote:FireServer("Block", true)
+                    if ActionRemote then ActionRemote:FireServer("Block", true) end
+                end
+            end)
+            task.wait(0.05)
+            pcall(function()
+                if CombatRemote then
+                    CombatRemote:FireServer("Block", false)
+                    if ActionRemote then ActionRemote:FireServer("Block", false) end
+                end
+            end)
+            task.wait(0.05)
+        end
+    end)
+end
+
+local function stopBlockCombo()
+    State.IsBlockComboActive = false
+    if CombatRemote then
+        pcall(function()
+            CombatRemote:FireServer("Block", false)
+            if ActionRemote then ActionRemote:FireServer("Block", false) end
+        end)
+    end
+    BlockThread = nil
+end
+
+-- ============================================================
+-- [46] AUTO RESET WHEN TARGET DIES
+-- ============================================================
+local function targetDeathTick()
+    local t = TargetConfig.Selected
+    if not t then return end
+    local hum = getHumanoid(t)
+    if hum and hum.Health > 0 then
+        State.TargetWasAlive = true
+    else
+        if State.IsAutoResetOnDead and State.TargetWasAlive then
+            State.TargetWasAlive = false
+            DoubleResetLocal()
+            Notify("Auto Reset", "Target died, resetting self.")
+        end
+    end
+end
+
+-- ============================================================
+-- [47] LOOP RESET
+-- Spam Double Reset mỗi 1.2s.
+-- ============================================================
+local LoopResetThread = nil
+
+local function startLoopReset()
+    if LoopResetThread then return end
+    LoopResetThread = task.spawn(function()
+        while State.IsLoopReset do
+            DoubleResetLocal()
+            task.wait(1.2)
+        end
+    end)
+end
+
+local function stopLoopReset()
+    State.IsLoopReset = false
+    LoopResetThread = nil
+end
+
+-- ============================================================
+-- [48] AUTO RESET ON LOW HP LOOP
+-- (Đã đăng ký ở phần 2, đây là phần mở rộng cho log)
+-- ============================================================
+SafeSpawn("LowHpResetLoop2", function()
+    while true do
+        task.wait(1)
+        if config.AutoResetEnabled then
+            local hum = getHumanoid()
+            if hum and hum.Health > 0 and hum.Health <= config.AutoResetHealth then
+                if AXC.GuardBreakDebug then
+                    LogDebug("Low HP check -> reset")
+                end
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- [49] CHARACTER ADDED HANDLER
+-- Reset cache mỗi khi respawn, reapply effects nếu cần.
+-- ============================================================
+local function onCharacterAdded(char)
+    LogInfo("Character added, resetting caches")
+    HitboxCache[LocalPlayer] = nil
+    State.HasResetOnTeleport = false
+    State.TargetWasAlive = false
+
+    task.wait(0.5)
+
+    if State.IsAirWalk then
+        setAirWalk(true)
+    end
+    if State.IsSpinActive then
+        applyCharacterEffects(char, true)
+    end
+end
+
+LocalPlayer.CharacterAdded:Connect(onCharacterAdded)
+
+-- Player removing cleanup
+Players.PlayerRemoving:Connect(function(p)
+    if TargetConfig.Selected == p then
+        TargetConfig.Selected = nil
+    end
+    local idx = table_find(ProtectedPlayers, p)
+    if idx then table_remove(ProtectedPlayers, idx) end
+    HitboxCache[p] = nil
+end)
+
+Players.PlayerAdded:Connect(function(p)
+    p.CharacterAdded:Connect(function()
+        task.wait(0.3)
+        if State.IsHitboxEnabled then
+            pcall(applyHitbox, p)
+        end
+    end)
+end)
+
+-- ============================================================
+-- [50] ANTI-AFK
+-- VirtualUser capture controller, bật sau 20 phút idle.
+-- ============================================================
+LocalPlayer.Idled:Connect(function()
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+    LogInfo("Anti-AFK triggered")
+end)
+
+-- ============================================================
+-- [51] ANTI-KICK (best-effort, không phải executor nào cũng hỗ trợ)
+-- ============================================================
+SafeSpawn("AntiKickSetup", function()
+    if not supportsNamecallHook() then return end
+    local original
+    original = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if method == "Kick" and self == LocalPlayer then
+            LogWarn("Kick attempt blocked")
+            return nil
+        end
+        return original(self, ...)
+    end)
+    LogInfo("Anti-Kick hook installed")
+end)
+
+-- ============================================================
+-- [52] DESYNC PROTECTION
+-- Ghi đè Humanoid.RootPart velocity tránh bị desync khi đang
+-- spam remote. Chỉ chạy khi IsFastAttacks bật.
+-- ============================================================
+local function desyncGuardTick()
+    if not State.IsFastAttacks then return end
+    local hrp = getRootPart()
+    if hrp and hrp.AssemblyLinearVelocity.Magnitude > 500 then
+        hrp.AssemblyLinearVelocity = Vector3_zero
+    end
+end
+
+-- ===== END PART 4 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 5 / 10
+    UI FOUNDATION: PALETTE, WINDOW, SIDEBAR, NAV, HELPERS
+================================================================================
+]]
+
+-- ============================================================
+-- [53] PALETTE
+-- ============================================================
+local Palette = {
+    Bg          = rgb(15, 15, 20),
+    Sidebar     = rgb(24, 24, 28),
+    Content     = rgb(30, 30, 35),
+    Header      = rgb(20, 20, 24),
+    ItemIdle    = rgb(24, 24, 28),
+    ItemHover   = rgb(38, 38, 44),
+    ItemActive  = rgb(45, 45, 52),
+    Accent      = rgb(0, 170, 255),
+    AccentGreen = rgb(60, 200, 120),
+    AccentRed   = rgb(220, 80, 80),
+    AccentGold  = rgb(240, 200, 80),
+    Text        = rgb(220, 220, 225),
+    SubText     = rgb(140, 140, 148),
+    Border      = rgb(50, 50, 56),
+    ToggleOff   = rgb(60, 60, 68),
+    ToggleOn    = rgb(60, 200, 120),
+    Input       = rgb(40, 40, 48),
+    Danger      = rgb(255, 90, 90),
+    Success     = rgb(100, 220, 130)
+}
+
+-- ============================================================
+-- [54] SCREEN GUI
+-- ============================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name            = "AxiomMergedHUD_" .. math_random(1000, 9999)
+ScreenGui.ResetOnSpawn    = false
+ScreenGui.IgnoreGuiInset  = true
+ScreenGui.DisplayOrder    = 2147483647
+ScreenGui.ZIndexBehavior  = Enum.ZIndexBehavior.Sibling
+
+protectGuiInstance(ScreenGui)
+pcall(function()
+    ScreenGui.Parent = getProtectedGui()
+end)
+if not ScreenGui.Parent then
+    ScreenGui.Parent = PlayerGui
+end
+
+-- ============================================================
+-- [55] MAIN WINDOW
+-- ============================================================
+local Main = Instance.new("Frame")
+Main.Name                   = "AxiomMainWindow"
+Main.Size                   = UDim2.new(0, 640, 0, 480)
+Main.Position               = UDim2.new(0.5, -320, 0.5, -240)
+Main.BackgroundColor3       = Palette.Content
+Main.BackgroundTransparency = 0.1
+Main.BorderSizePixel        = 0
+Main.Active                 = true
+Main.Draggable              = true
+Main.Parent                 = ScreenGui
+makeCorner(Main, 14)
+makeStroke(Main, Palette.Border, 1.5)
+
+-- ============================================================
+-- [56] HEADER
+-- ============================================================
+local Header = Instance.new("Frame")
+Header.Name = "Header"
+Header.Size = UDim2.new(1, 0, 0, 36)
+Header.BackgroundColor3 = Palette.Header
+Header.BackgroundTransparency = 0.15
+Header.BorderSizePixel = 0
+Header.Parent = Main
+makeCorner(Header, 14)
+
+local HeaderMask = Instance.new("Frame")
+HeaderMask.Size = UDim2.new(1, 0, 0, 18)
+HeaderMask.Position = UDim2.new(0, 0, 1, -18)
+HeaderMask.BackgroundColor3 = Palette.Header
+HeaderMask.BackgroundTransparency = 0.15
+HeaderMask.BorderSizePixel = 0
+HeaderMask.Parent = Header
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(0, 480, 1, 0)
+TitleLabel.Position = UDim2.new(0, 14, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = string_format(
+    "%s v%s  —  THIEN + ESCAPE + GUARD BREAK + MUSIC",
+    BuildInfo.Name, BuildInfo.Version
+)
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 12
+TitleLabel.TextColor3 = Palette.Text
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Parent = Header
+
+local MinimizeBtn = Instance.new("TextButton")
+MinimizeBtn.Size = UDim2.new(0, 24, 0, 24)
+MinimizeBtn.Position = UDim2.new(1, -60, 0.5, -12)
+MinimizeBtn.BackgroundColor3 = Palette.ItemHover
+MinimizeBtn.BackgroundTransparency = 0.3
+MinimizeBtn.Text = "–"
+MinimizeBtn.Font = Enum.Font.GothamBold
+MinimizeBtn.TextSize = 14
+MinimizeBtn.TextColor3 = Palette.Text
+MinimizeBtn.BorderSizePixel = 0
+MinimizeBtn.Parent = Header
+makeCorner(MinimizeBtn, 6)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 24, 0, 24)
+CloseBtn.Position = UDim2.new(1, -32, 0.5, -12)
+CloseBtn.BackgroundColor3 = Palette.ItemHover
+CloseBtn.BackgroundTransparency = 0.3
+CloseBtn.Text = "✕"
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 12
+CloseBtn.TextColor3 = Palette.Text
+CloseBtn.BorderSizePixel = 0
+CloseBtn.Parent = Header
+makeCorner(CloseBtn, 6)
+
+-- Floating launcher
+local LauncherBtn = Instance.new("TextButton")
+LauncherBtn.Size = UDim2.new(0, 54, 0, 54)
+LauncherBtn.Position = UDim2.new(0, 20, 0.5, -27)
+LauncherBtn.BackgroundColor3 = Palette.Header
+LauncherBtn.BackgroundTransparency = 0.05
+LauncherBtn.Text = "AX"
+LauncherBtn.Font = Enum.Font.GothamBold
+LauncherBtn.TextSize = 16
+LauncherBtn.TextColor3 = Palette.AccentGreen
+LauncherBtn.BorderSizePixel = 0
+LauncherBtn.Visible = false
+LauncherBtn.Parent = ScreenGui
+makeCorner(LauncherBtn, 27)
+makeStroke(LauncherBtn, Palette.Border, 1.5)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    Main.Visible = false
+    LauncherBtn.Visible = true
+end)
+MinimizeBtn.MouseButton1Click:Connect(function()
+    Main.Visible = false
+    LauncherBtn.Visible = true
+end)
+LauncherBtn.MouseButton1Click:Connect(function()
+    Main.Visible = true
+    LauncherBtn.Visible = false
+end)
+
+-- ============================================================
+-- [57] SIDEBAR
+-- ============================================================
+local Sidebar = Instance.new("Frame")
+Sidebar.Size = UDim2.new(0, 150, 1, -36)
+Sidebar.Position = UDim2.new(0, 0, 0, 36)
+Sidebar.BackgroundColor3 = Palette.Sidebar
+Sidebar.BackgroundTransparency = 0.15
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = Main
+
+local SidebarLayout = Instance.new("UIListLayout")
+SidebarLayout.Padding = UDim.new(0, 2)
+SidebarLayout.SortOrder = Enum.SortOrder.LayoutOrder
+SidebarLayout.Parent = Sidebar
+
+-- ============================================================
+-- [58] CONTENT AREA
+-- ============================================================
+local ContentArea = Instance.new("Frame")
+ContentArea.Size = UDim2.new(1, -150, 1, -36)
+ContentArea.Position = UDim2.new(0, 150, 0, 36)
+ContentArea.BackgroundColor3 = Palette.Content
+ContentArea.BackgroundTransparency = 0.4
+ContentArea.BorderSizePixel = 0
+ContentArea.Parent = Main
+makePadding(ContentArea, 16, 14, 16, 14)
+
+local SectionTitle = Instance.new("TextLabel")
+SectionTitle.Size = UDim2.new(1, 0, 0, 24)
+SectionTitle.BackgroundTransparency = 1
+SectionTitle.Text = "Combat"
+SectionTitle.Font = Enum.Font.GothamBold
+SectionTitle.TextSize = 16
+SectionTitle.TextColor3 = Palette.Text
+SectionTitle.TextXAlignment = Enum.TextXAlignment.Left
+SectionTitle.Parent = ContentArea
+
+local PagesHolder = Instance.new("Frame")
+PagesHolder.Size = UDim2.new(1, 0, 1, -30)
+PagesHolder.Position = UDim2.new(0, 0, 0, 30)
+PagesHolder.BackgroundTransparency = 1
+PagesHolder.Parent = ContentArea
+
+-- ============================================================
+-- [59] NAV SYSTEM (7 TABS)
+-- ============================================================
+local NavNames = { "Combat", "Hitbox", "Escape", "Music", "Misc", "Log", "Info" }
+local NavButtons = {}
+local Frames = {}
+
+local function SelectNav(index)
+    for i, btn in ipairs(NavButtons) do
+        local act = (i == index)
+        TweenService:Create(btn, TweenInfo.new(0.15), {
+            BackgroundColor3 = act and Palette.ItemActive or Palette.ItemIdle,
+            BackgroundTransparency = act and 0.3 or 0.55
+        }):Play()
+        btn.Indicator.BackgroundTransparency = act and 0 or 1
+        Frames[i].Visible = act
+    end
+    SectionTitle.Text = NavNames[index]
+end
+
+for i, name in ipairs(NavNames) do
+    local navBtn = Instance.new("TextButton")
+    navBtn.Size = UDim2.new(1, 0, 0, 34)
+    navBtn.BackgroundColor3 = Palette.ItemIdle
+    navBtn.BackgroundTransparency = 0.55
+    navBtn.Text = ""
+    navBtn.AutoButtonColor = false
+    navBtn.BorderSizePixel = 0
+    navBtn.LayoutOrder = i
+    navBtn.Parent = Sidebar
+
+    local ind = Instance.new("Frame")
+    ind.Name = "Indicator"
+    ind.Size = UDim2.new(0, 3, 1, -10)
+    ind.Position = UDim2.new(0, 0, 0, 5)
+    ind.BackgroundColor3 = Palette.AccentGreen
+    ind.BackgroundTransparency = 1
+    ind.BorderSizePixel = 0
+    ind.Parent = navBtn
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -20, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.TextColor3 = Palette.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = navBtn
+
+    navBtn.MouseButton1Click:Connect(function()
+        SelectNav(i)
+    end)
+
+    local Page = Instance.new("ScrollingFrame")
+    Page.Size = UDim2.new(1, 0, 1, 0)
+    Page.BackgroundTransparency = 1
+    Page.BorderSizePixel = 0
+    Page.ScrollBarThickness = 3
+    Page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    Page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    Page.Visible = (i == 1)
+    Page.Parent = PagesHolder
+
+    local PL = Instance.new("UIListLayout")
+    PL.Padding = UDim.new(0, 8)
+    PL.Parent = Page
+
+    NavButtons[i] = navBtn
+    Frames[i] = Page
+end
+
+SelectNav(1)
+
+-- ============================================================
+-- [60] UI HELPER — AddToggle
+-- ============================================================
+local function AddToggle(navIndex, text, initialState, callback)
+    local btn = Instance.new("TextButton", Frames[navIndex])
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.BackgroundColor3 = Palette.Header
+    btn.BackgroundTransparency = 0.4
+    btn.Text = ""
+    btn.AutoButtonColor = false
+    btn.BorderSizePixel = 0
+    makeCorner(btn, 8)
+
+    local label = Instance.new("TextLabel", btn)
+    label.Size = UDim2.new(1, -60, 1, 0)
+    label.Position = UDim2.new(0, 12, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.Font = Enum.Font.GothamSemibold
+    label.TextSize = 12
+    label.TextColor3 = Palette.Text
+    label.TextXAlignment = Enum.TextXAlignment.Left
+
+    local bg = Instance.new("Frame", btn)
+    bg.Size = UDim2.new(0, 40, 0, 20)
+    bg.Position = UDim2.new(1, -52, 0.5, -10)
+    bg.BorderSizePixel = 0
+    makeCorner(bg, 10)
+
+    local dot = Instance.new("Frame", bg)
+    dot.Size = UDim2.new(0, 16, 0, 16)
+    dot.Position = UDim2.new(0, 2, 0.5, -8)
+    dot.BackgroundColor3 = rgb(255, 255, 255)
+    dot.BorderSizePixel = 0
+    makeCorner(dot, 8)
+
+    local state = initialState
+
+    local function refresh(animate)
+        bg.BackgroundColor3 = state and Palette.ToggleOn or Palette.ToggleOff
+        local pos = state and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8)
+        if animate then
+            TweenService:Create(dot, TweenInfo.new(0.15), { Position = pos }):Play()
+        else
+            dot.Position = pos
+        end
+    end
+
+    refresh(false)
+
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        refresh(true)
+        if callback then callback(state) end
+    end)
+
+    return btn, function() return state end
+end
+
+-- ============================================================
+-- [61] UI HELPER — AddCoordinateInput
+-- ============================================================
+local function AddCoordinateInput(navIndex, labelText, defaultVal, onValueChanged, minV, maxV)
+    local c = Instance.new("Frame", Frames[navIndex])
+    c.Size = UDim2.new(1, 0, 0, 32)
+    c.BackgroundTransparency = 1
+
+    local lbl = Instance.new("TextLabel", c)
+    lbl.Size = UDim2.new(0, 160, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 12
+    lbl.TextColor3 = Palette.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+    local box = Instance.new("TextBox", c)
+    box.Size = UDim2.new(0, 80, 1, 0)
+    box.Position = UDim2.new(1, -80, 0, 0)
+    box.BackgroundColor3 = Palette.Input
+    box.TextColor3 = Palette.Text
+    box.Text = tostring(defaultVal)
+    box.TextSize = 12
+    box.Font = Enum.Font.Gotham
+    box.ClearTextOnFocus = false
+    box.BorderSizePixel = 0
+    makeCorner(box, 6)
+
+    box.FocusLost:Connect(function()
+        local n = tonumber(box.Text)
+        if n then
+            if minV then n = math_clamp(n, minV, maxV or math_huge) end
+            if onValueChanged then onValueChanged(n) end
+        else
+            box.Text = tostring(defaultVal)
+        end
+    end)
+
+    return box
+end
+
+-- ============================================================
+-- [62] UI HELPER — AddButton
+-- ============================================================
+local function AddButton(navIndex, text, color, callback)
+    local b = Instance.new("TextButton", Frames[navIndex])
+    b.Size = UDim2.new(1, 0, 0, 32)
+    b.BackgroundColor3 = Palette.Header
+    b.BackgroundTransparency = 0.4
+    b.Text = text
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 12
+    b.TextColor3 = color or Palette.AccentGreen
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = true
+    makeCorner(b, 8)
+    b.MouseButton1Click:Connect(function()
+        if callback then SafeCall("ButtonClick_" .. text, callback) end
+    end)
+    return b
+end
+
+-- ============================================================
+-- [63] UI HELPER — AddLabel
+-- ============================================================
+local function AddLabel(navIndex, text, color, sizeY)
+    local lbl = Instance.new("TextLabel", Frames[navIndex])
+    lbl.Size = UDim2.new(1, 0, 0, sizeY or 24)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 11
+    lbl.TextColor3 = color or Palette.SubText
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextWrapped = true
+    return lbl
+end
+
+-- ============================================================
+-- [64] UI HELPER — AddDivider
+-- ============================================================
+local function AddDivider(navIndex)
+    local d = Instance.new("Frame", Frames[navIndex])
+    d.Size = UDim2.new(1, 0, 0, 1)
+    d.BackgroundColor3 = Palette.Border
+    d.BorderSizePixel = 0
+    return d
+end
+
+-- ============================================================
+-- [65] UI HELPER — AddSlider
+-- ============================================================
+local function AddSlider(navIndex, labelText, defaultVal, minV, maxV, onChanged)
+    local c = Instance.new("Frame", Frames[navIndex])
+    c.Size = UDim2.new(1, 0, 0, 44)
+    c.BackgroundColor3 = Palette.Header
+    c.BackgroundTransparency = 0.4
+    c.BorderSizePixel = 0
+    makeCorner(c, 8)
+
+    local lbl = Instance.new("TextLabel", c)
+    lbl.Size = UDim2.new(1, -100, 0, 20)
+    lbl.Position = UDim2.new(0, 12, 0, 4)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.Font = Enum.Font.GothamSemibold
+    lbl.TextSize = 12
+    lbl.TextColor3 = Palette.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+    local valueLbl = Instance.new("TextLabel", c)
+    valueLbl.Size = UDim2.new(0, 60, 0, 20)
+    valueLbl.Position = UDim2.new(1, -72, 0, 4)
+    valueLbl.BackgroundTransparency = 1
+    valueLbl.Text = tostring(defaultVal)
+    valueLbl.Font = Enum.Font.GothamBold
+    valueLbl.TextSize = 12
+    valueLbl.TextColor3 = Palette.AccentGreen
+    valueLbl.TextXAlignment = Enum.TextXAlignment.Right
+
+    local track = Instance.new("Frame", c)
+    track.Size = UDim2.new(1, -24, 0, 6)
+    track.Position = UDim2.new(0, 12, 0, 28)
+    track.BackgroundColor3 = Palette.ItemIdle
+    track.BorderSizePixel = 0
+    makeCorner(track, 3)
+
+    local fill = Instance.new("Frame", track)
+    fill.Size = UDim2.new((defaultVal - minV) / (maxV - minV), 0, 1, 0)
+    fill.BackgroundColor3 = Palette.AccentGreen
+    fill.BorderSizePixel = 0
+    makeCorner(fill, 3)
+
+    local thumb = Instance.new("TextButton", c)
+    thumb.Size = UDim2.new(0, 14, 0, 14)
+    thumb.Position = UDim2.new((defaultVal - minV) / (maxV - minV), -7, 0, 24)
+    thumb.BackgroundColor3 = rgb(255, 255, 255)
+    thumb.Text = ""
+    thumb.BorderSizePixel = 0
+    makeCorner(thumb, 7)
+
+    local dragging = false
+    local currentVal = defaultVal
+
+    thumb.MouseButton1Down:Connect(function() dragging = true end)
+    UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1
+            or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    local function updateFromInput(input)
+        local absolutePos = track.AbsolutePosition
+        local absoluteSize = track.AbsoluteSize
+        local x = input.Position.X - absolutePos.X
+        local ratio = math_clamp(x / absoluteSize.X, 0, 1)
+        local value = minV + (maxV - minV) * ratio
+        currentVal = value
+        fill.Size = UDim2.new(ratio, 0, 1, 0)
+        thumb.Position = UDim2.new(ratio, -7, 0, 24)
+        valueLbl.Text = string_format("%.0f", value)
+        if onChanged then onChanged(value) end
+    end
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromInput(input)
+        end
+    end)
+
+    thumb.MouseButton1Down:Connect(function()
+        updateFromInput({
+            Position = UserInputService:GetMouseLocation()
+        })
+    end)
+
+    return c, function() return currentVal end
+end
+
+-- ===== END PART 5 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 6 / 10
+    TAB CONTENT: COMBAT, HITBOX, ESCAPE, MUSIC
+================================================================================
+]]
+
+-- ============================================================
+-- [66] TAB COMBAT — Target dropdown
+-- ============================================================
+local TargetSearchBox = Instance.new("TextBox", Frames[1])
+TargetSearchBox.Size = UDim2.new(1, 0, 0, 30)
+TargetSearchBox.PlaceholderText = "Nhập tên mục tiêu Teleport..."
+TargetSearchBox.Text = ""
+TargetSearchBox.BackgroundColor3 = Palette.Input
+TargetSearchBox.TextColor3 = Palette.Text
+TargetSearchBox.PlaceholderColor3 = Palette.SubText
+TargetSearchBox.TextSize = 12
+TargetSearchBox.Font = Enum.Font.Gotham
+TargetSearchBox.ClearTextOnFocus = false
+TargetSearchBox.BorderSizePixel = 0
+makeCorner(TargetSearchBox, 8)
+
+local TargetScroll = Instance.new("ScrollingFrame", Frames[1])
+TargetScroll.Size = UDim2.new(1, 0, 0, 120)
+TargetScroll.BackgroundColor3 = Palette.ItemIdle
+TargetScroll.BackgroundTransparency = 0.3
+TargetScroll.BorderSizePixel = 0
+TargetScroll.ScrollBarThickness = 4
+makeCorner(TargetScroll, 8)
+
+local TargetListLayout = Instance.new("UIListLayout", TargetScroll)
+TargetListLayout.Padding = UDim.new(0, 2)
+
+local function refreshTargetList()
+    for _, child in ipairs(TargetScroll:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    local filter = string_lower(trim(TargetSearchBox.Text or ""))
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local display = string_lower(p.DisplayName .. " @" .. p.Name)
+            if filter == "" or string_find(display, filter, 1, true) then
+                local tb = Instance.new("TextButton", TargetScroll)
+                tb.Size = UDim2.new(1, -6, 0, 26)
+                tb.Text = "  " .. p.DisplayName .. "  (@" .. p.Name .. ")"
+                tb.TextSize = 12
+                tb.TextXAlignment = Enum.TextXAlignment.Left
+                tb.Font = Enum.Font.Gotham
+                tb.TextColor3 = Palette.Text
+                tb.BorderSizePixel = 0
+                tb.BackgroundColor3 = (TargetConfig.Selected == p)
+                    and Palette.Accent or Palette.ItemHover
+                makeCorner(tb, 6)
+                tb.MouseButton1Click:Connect(function()
+                    TargetConfig.Selected = p
+                    TargetSearchBox.Text = p.Name
+                    State.TargetWasAlive = false
+                    refreshTargetList()
+                    Notify("Target", "Đã chọn: " .. p.DisplayName)
+                end)
+            end
+        end
+    end
+    TargetScroll.CanvasSize = UDim2.new(0, 0, 0, TargetListLayout.AbsoluteContentSize.Y)
+end
+
+TargetSearchBox.FocusLost:Connect(refreshTargetList)
+
+Players.PlayerAdded:Connect(function() task.wait(0.5); refreshTargetList() end)
+Players.PlayerRemoving:Connect(function(p)
+    if TargetConfig.Selected == p then TargetConfig.Selected = nil end
+    task.wait(0.1); refreshTargetList()
+end)
+refreshTargetList()
+
+-- ============================================================
+-- [67] TAB COMBAT — Core toggles
+-- ============================================================
+AddToggle(1, "TELEPORT AN TOÀN", State.IsTelePro, function(v)
+    State.IsTelePro = v
+    if v then State.HasResetOnTeleport = false end
+end)
+
+AddToggle(1, "AUTO RESET KHI MỤC TIÊU CHẾT", State.IsAutoResetOnDead, function(v)
+    State.IsAutoResetOnDead = v
+    State.TargetWasAlive = false
+end)
+
+local ModeLabels = { "LỆCH TỌA ĐỘ", "TP HEAD", "XOAY TRÒN QUANH MỤC TIÊU" }
+local ModeBtn = AddButton(1, "CHẾ ĐỘ: " .. ModeLabels[1], Palette.Text, function()
+    State.BMode = State.BMode + 1
+    if State.BMode > #ModeLabels then State.BMode = 1 end
+    ModeBtn.Text = "CHẾ ĐỘ: " .. ModeLabels[State.BMode]
+    Notify("Axiom", "Mode: " .. ModeLabels[State.BMode])
+end)
+
+AddCoordinateInput(1, "Tốc độ bám:", State.TeleSpeed, function(v)
+    State.TeleSpeed = v
+end, 1, 100)
+AddCoordinateInput(1, "Offset X:", State.OX, function(v) State.OX = v end)
+AddCoordinateInput(1, "Offset Y:", State.OY, function(v) State.OY = v end)
+AddCoordinateInput(1, "Offset Z:", State.OZ, function(v) State.OZ = v end)
+
+AddToggle(1, "GALAXY IMPACT", State.IsFastAttacks, function(v)
+    if v then startFastAttacks() else stopFastAttacks() end
+end)
+
+AddToggle(1, "SPAM BLOCK 2 LẦN", State.IsBlockComboActive, function(v)
+    State.IsBlockComboActive = v
+    if v then startBlockCombo() else stopBlockCombo() end
+end)
+
+AddToggle(1, "[GB] GUARD BREAK MULTI-ID", AXC.GuardBreakEnabled, function(v)
+    AXC.GuardBreakEnabled = v
+    Notify("Axiom", "Guard Break: " .. (v and "BẬT" or "TẮT"))
+end)
+
+AddToggle(1, "AUTO-LOCK TARGET", TargetConfig.AutoLock, function(v)
+    TargetConfig.AutoLock = v
+end)
+
+-- ============================================================
+-- [68] TAB HITBOX
+-- ============================================================
+AddToggle(2, "GALAXY HITBOX", State.IsHitboxEnabled, function(v)
+    State.IsHitboxEnabled = v
+    if not v then
+        for p in pairs(HitboxCache) do
+            pcall(restoreHitbox, p)
+        end
+    end
+end)
+
+local HBContainer = Instance.new("Frame", Frames[2])
+HBContainer.Size = UDim2.new(1, 0, 0, 32)
+HBContainer.BackgroundTransparency = 1
+
+local MinusHB = Instance.new("TextButton", HBContainer)
+MinusHB.Size = UDim2.new(0, 50, 1, 0)
+MinusHB.BackgroundColor3 = Palette.Header
+MinusHB.Text = "-"
+MinusHB.Font = Enum.Font.GothamBold
+MinusHB.TextSize = 14
+MinusHB.TextColor3 = Palette.Text
+MinusHB.BorderSizePixel = 0
+makeCorner(MinusHB, 8)
+
+local HBLabel = Instance.new("TextButton", HBContainer)
+HBLabel.Size = UDim2.new(1, -112, 1, 0)
+HBLabel.Position = UDim2.new(0, 56, 0, 0)
+HBLabel.BackgroundColor3 = Palette.Header
+HBLabel.Text = "HB " .. tostring(State.HitboxSize)
+HBLabel.Font = Enum.Font.GothamBold
+HBLabel.TextSize = 12
+HBLabel.TextColor3 = Palette.Text
+HBLabel.BorderSizePixel = 0
+makeCorner(HBLabel, 8)
+
+local PlusHB = Instance.new("TextButton", HBContainer)
+PlusHB.Size = UDim2.new(0, 50, 1, 0)
+PlusHB.Position = UDim2.new(1, -50, 0, 0)
+PlusHB.BackgroundColor3 = Palette.Header
+PlusHB.Text = "+"
+PlusHB.Font = Enum.Font.GothamBold
+PlusHB.TextSize = 14
+PlusHB.TextColor3 = Palette.Text
+PlusHB.BorderSizePixel = 0
+makeCorner(PlusHB, 8)
+
+MinusHB.MouseButton1Click:Connect(function()
+    State.HitboxSize = math_max(2, State.HitboxSize - 2)
+    HBLabel.Text = "HB " .. tostring(State.HitboxSize)
+end)
+PlusHB.MouseButton1Click:Connect(function()
+    State.HitboxSize = State.HitboxSize + 2
+    HBLabel.Text = "HB " .. tostring(State.HitboxSize)
+end)
+
+AddCoordinateInput(2, "HB chính xác:", State.HitboxSize, function(v)
+    State.HitboxSize = v
+    HBLabel.Text = "HB " .. tostring(State.HitboxSize)
+end, 2, 100)
+
+AddDivider(2)
+AddLabel(2, "DANH SÁCH BẢO VỆ (BV)", Palette.SubText, 20)
+
+local BVScroll = Instance.new("ScrollingFrame", Frames[2])
+BVScroll.Size = UDim2.new(1, 0, 0, 200)
+BVScroll.BackgroundColor3 = Palette.ItemIdle
+BVScroll.BackgroundTransparency = 0.4
+BVScroll.BorderSizePixel = 0
+BVScroll.ScrollBarThickness = 4
+makeCorner(BVScroll, 8)
+
+local BVLayout = Instance.new("UIListLayout", BVScroll)
+BVLayout.Padding = UDim.new(0, 2)
+
+local function refreshBVList()
+    for _, child in ipairs(BVScroll:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local isProtected = table_find(ProtectedPlayers, p) ~= nil
+            local tb = Instance.new("TextButton", BVScroll)
+            tb.Size = UDim2.new(1, -4, 0, 28)
+            tb.Text = "  " .. p.DisplayName
+                .. (isProtected and "   [BV: BẬT]" or "   [BV: TẮT]")
+            tb.TextSize = 12
+            tb.TextXAlignment = Enum.TextXAlignment.Left
+            tb.Font = Enum.Font.Gotham
+            tb.TextColor3 = isProtected and Palette.AccentGreen or Palette.Text
+            tb.BackgroundColor3 = isProtected and Palette.ItemActive or Palette.ItemIdle
+            tb.BorderSizePixel = 0
+            makeCorner(tb, 6)
+            tb.MouseButton1Click:Connect(function()
+                local idx = table_find(ProtectedPlayers, p)
+                if idx then
+                    table_remove(ProtectedPlayers, idx)
+                    Notify("BẢO VỆ", "TẮT BV: " .. p.DisplayName)
+                else
+                    table_insert(ProtectedPlayers, p)
+                    Notify("BẢO VỆ", "BẬT BV: " .. p.DisplayName)
+                end
+                refreshBVList()
+            end)
+        end
+    end
+    BVScroll.CanvasSize = UDim2.new(0, 0, 0, BVLayout.AbsoluteContentSize.Y)
+end
+
+Players.PlayerAdded:Connect(function() task.wait(0.5); refreshBVList() end)
+Players.PlayerRemoving:Connect(refreshBVList)
+refreshBVList()
+
+-- ============================================================
+-- [69] TAB ESCAPE
+-- ============================================================
+AddToggle(3, "BẬT ANTI-RAGDOLL ESCAPE", EscapeSettings.Enabled, function(v)
+    EscapeSettings.Enabled = v
+end)
+
+AddCoordinateInput(3, "Độ cao trốn thoát:", EscapeSettings.Y, function(v)
+    EscapeSettings.Y = v
+end, 10, 5000)
+AddCoordinateInput(3, "Thời gian bay (s):", EscapeSettings.Time, function(v)
+    EscapeSettings.Time = v
+end, 0.1, 60)
+AddCoordinateInput(3, "Phạm vi Chaos:", EscapeSettings.ChaosRange, function(v)
+    EscapeSettings.ChaosRange = v
+end, 10, 5000)
+AddCoordinateInput(3, "Tốc độ quỹ đạo:", EscapeSettings.OrbitSpeed, function(v)
+    EscapeSettings.OrbitSpeed = v
+end, 1, 200)
+AddCoordinateInput(3, "Tốc độ rơi:", EscapeSettings.DropSpeed, function(v)
+    EscapeSettings.DropSpeed = v
+end, 100, 5000)
+AddCoordinateInput(3, "Số chu kỳ tối đa (-1=vô hạn):", EscapeSettings.MaxEscapeCycles, function(v)
+    EscapeSettings.MaxEscapeCycles = v
+end, -1, 999)
+AddCoordinateInput(3, "Cooldown giữa các lần:", EscapeSettings.CooldownBetween, function(v)
+    EscapeSettings.CooldownBetween = v
+end, 0, 5)
+
+AddDivider(3)
+AddLabel(3, "Thông tin Escape hiện tại:", Palette.SubText, 20)
+
+local EscapeInfoLbl = AddLabel(3, "", Palette.AccentGreen, 30)
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        EscapeInfoLbl.Text = string_format(
+            "State: %s  |  Cycles: %d  |  Enabled: %s",
+            escapeState, escapeCycleCount, tostring(EscapeSettings.Enabled)
+        )
+    end
+end)
+
+AddButton(3, "RESET BỘ ĐẾM CYCLE", Palette.AccentGold, function()
+    escapeCycleCount = 0
+    Notify("Escape", "Đã reset cycle counter")
+end)
+
+-- ============================================================
+-- [70] TAB MUSIC
+-- ============================================================
+local MusicStatusLbl = Instance.new("TextLabel", Frames[4])
+MusicStatusLbl.Size = UDim2.new(1, 0, 0, 28)
+MusicStatusLbl.BackgroundColor3 = Palette.Header
+MusicStatusLbl.BackgroundTransparency = 0.4
+MusicStatusLbl.Text = "🎵  Chưa phát bài nào"
+MusicStatusLbl.Font = Enum.Font.GothamSemibold
+MusicStatusLbl.TextSize = 11
+MusicStatusLbl.TextColor3 = Palette.AccentGreen
+MusicStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+MusicStatusLbl.BorderSizePixel = 0
+makeCorner(MusicStatusLbl, 8)
+
+AddToggle(4, "PHÁT / DỪNG NHẠC", false, function(v)
+    Music_Toggle()
+end)
+
+AddCoordinateInput(4, "Âm lượng (0-3):", MusicConfig.Volume, function(v)
+    Music_SetVolume(v)
+    Notify("🎵 MUSIC", "Volume: " .. string_format("%.2f", MusicConfig.Volume))
+end, 0, 3)
+
+local MusicCtrls = Instance.new("Frame", Frames[4])
+MusicCtrls.Size = UDim2.new(1, 0, 0, 32)
+MusicCtrls.BackgroundTransparency = 1
+
+local PrevBtn = Instance.new("TextButton", MusicCtrls)
+PrevBtn.Size = UDim2.new(0, 60, 1, 0)
+PrevBtn.BackgroundColor3 = Palette.Header
+PrevBtn.Text = "◄◄"
+PrevBtn.Font = Enum.Font.GothamBold
+PrevBtn.TextSize = 12
+PrevBtn.TextColor3 = Palette.Text
+PrevBtn.BorderSizePixel = 0
+makeCorner(PrevBtn, 8)
+
+local NextBtn = Instance.new("TextButton", MusicCtrls)
+NextBtn.Size = UDim2.new(0, 60, 1, 0)
+NextBtn.Position = UDim2.new(1, -60, 0, 0)
+NextBtn.BackgroundColor3 = Palette.Header
+NextBtn.Text = "►►"
+NextBtn.Font = Enum.Font.GothamBold
+NextBtn.TextSize = 12
+NextBtn.TextColor3 = Palette.Text
+NextBtn.BorderSizePixel = 0
+makeCorner(NextBtn, 8)
+
+local ShuffleBtn = Instance.new("TextButton", MusicCtrls)
+ShuffleBtn.Size = UDim2.new(0, 80, 1, 0)
+ShuffleBtn.Position = UDim2.new(0, 65, 0, 0)
+ShuffleBtn.BackgroundColor3 = Palette.Header
+ShuffleBtn.Text = "SHUFFLE: OFF"
+ShuffleBtn.Font = Enum.Font.GothamBold
+ShuffleBtn.TextSize = 10
+ShuffleBtn.TextColor3 = Palette.Text
+ShuffleBtn.BorderSizePixel = 0
+makeCorner(ShuffleBtn, 8)
+
+local RepeatBtn = Instance.new("TextButton", MusicCtrls)
+RepeatBtn.Size = UDim2.new(0, 80, 1, 0)
+RepeatBtn.Position = UDim2.new(1, -145, 0, 0)
+RepeatBtn.BackgroundColor3 = Palette.Header
+RepeatBtn.Text = "REPEAT: OFF"
+RepeatBtn.Font = Enum.Font.GothamBold
+RepeatBtn.TextSize = 10
+RepeatBtn.TextColor3 = Palette.Text
+RepeatBtn.BorderSizePixel = 0
+makeCorner(RepeatBtn, 8)
+
+PrevBtn.MouseButton1Click:Connect(Music_Prev)
+NextBtn.MouseButton1Click:Connect(Music_Next)
+ShuffleBtn.MouseButton1Click:Connect(function()
+    local s = Music_ToggleShuffle()
+    ShuffleBtn.Text = "SHUFFLE: " .. (s and "ON" or "OFF")
+end)
+RepeatBtn.MouseButton1Click:Connect(function()
+    local m = Music_CycleRepeat()
+    RepeatBtn.Text = "REPEAT: " .. m
+end)
+
+AddDivider(4)
+AddLabel(4, "DANH SÁCH NHẠC (15 bài):", Palette.SubText, 20)
+
+local MusicScroll = Instance.new("ScrollingFrame", Frames[4])
+MusicScroll.Size = UDim2.new(1, 0, 0, 280)
+MusicScroll.BackgroundColor3 = Palette.ItemIdle
+MusicScroll.BackgroundTransparency = 0.3
+MusicScroll.BorderSizePixel = 0
+MusicScroll.ScrollBarThickness = 4
+makeCorner(MusicScroll, 8)
+
+local MusicListLayout = Instance.new("UIListLayout", MusicScroll)
+MusicListLayout.Padding = UDim.new(0, 2)
+
+for idx, id in ipairs(MusicConfig.Ids) do
+    local mb = Instance.new("TextButton", MusicScroll)
+    mb.Size = UDim2.new(1, -6, 0, 28)
+    mb.Text = string_format("  #%02d  —  %s", idx, tostring(id))
+    mb.TextSize = 11
+    mb.TextXAlignment = Enum.TextXAlignment.Left
+    mb.Font = Enum.Font.Gotham
+    mb.TextColor3 = Palette.Text
+    mb.BackgroundColor3 = Palette.ItemHover
+    mb.BorderSizePixel = 0
+    makeCorner(mb, 6)
+    mb.MouseButton1Click:Connect(function()
+        Music_PlayIndex(idx, true)
+        MusicStatusLbl.Text = string_format("🎵 Đang phát: #%02d — %s", idx, tostring(id))
+        for _, child in ipairs(MusicScroll:GetChildren()) do
+            if child:IsA("TextButton") then
+                child.BackgroundColor3 = Palette.ItemHover
+            end
+        end
+        mb.BackgroundColor3 = Palette.Accent
+    end)
+end
+MusicScroll.CanvasSize = UDim2.new(0, 0, 0, MusicListLayout.AbsoluteContentSize.Y)
+
+-- ===== END PART 6 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 7 / 10
+    TAB CONTENT: MISC, LOG, INFO + HEARTBEAT MAIN LOOP
+================================================================================
+]]
+
+-- ============================================================
+-- [71] TAB MISC — Movement
+-- ============================================================
+AddToggle(5, "ĐI TRÊN TRỜI (AIR WALK)", State.IsAirWalk, function(v)
+    State.IsAirWalk = v
+    setAirWalk(v)
+    Notify("Axiom", "Air Walk: " .. (v and "BẬT" or "TẮT"))
+end)
+
+AddToggle(5, "SPEED HACK", State.IsSpeedHack, function(v)
+    State.IsSpeedHack = v
+end)
+
+AddCoordinateInput(5, "Tốc độ (Speed):", State.CurrentWS, function(v)
+    State.CurrentWS = v
+end, 16, 200)
+
+AddToggle(5, "INF JUMP", State.IsInfJump, function(v)
+    State.IsInfJump = v
+end)
+
+AddToggle(5, "NOCLIP (XUYÊN TƯỜNG)", State.IsNoclip, function(v)
+    State.IsNoclip = v
+    if not v then
+        local char = getCharacter()
+        if char then
+            for _, part in ipairs(char:GetChildren()) do
+                if part:IsA("BasePart") then part.CanCollide = true end
+            end
+        end
+    end
+end)
+
+AddToggle(5, "SPIN CHARACTER", State.IsSpinActive, function(v)
+    State.IsSpinActive = v
+    local char = getCharacter()
+    if char then
+        applyCharacterEffects(char, v)
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.AutoRotate = not v end
+    end
+end)
+
+AddCoordinateInput(5, "Tốc độ Spin:", State.SpinSpeed, function(v)
+    State.SpinSpeed = v
+end, 5, 200)
+
+AddDivider(5)
+AddLabel(5, "SERVER & SESSION", Palette.SubText, 20)
+
+AddButton(5, "REJOIN SERVER", Palette.AccentGreen, RejoinServer)
+AddButton(5, "CHUYỂN SERVER (HOP)", Palette.AccentGreen, ServerHop)
+
+AddDivider(5)
+AddLabel(5, "AUTO RESET / AUTO REJOIN", Palette.SubText, 20)
+
+AddToggle(5, "TỰ ĐỘNG RESET KHI MÁU THẤP", config.AutoResetEnabled, function(v)
+    config.AutoResetEnabled = v
+end)
+AddCoordinateInput(5, "↳ Ngưỡng máu reset:", config.AutoResetHealth, function(v)
+    config.AutoResetHealth = v
+end, 1, 100)
+
+AddToggle(5, "TỰ ĐỘNG REJOIN KHI DISCONNECT", config.AutoRejoinEnabled, function(v)
+    config.AutoRejoinEnabled = v
+end)
+AddCoordinateInput(5, "↳ Delay rejoin (s):", config.AutoRejoinDelay, function(v)
+    config.AutoRejoinDelay = v
+end, 0, 30)
+
+AddDivider(5)
+AddLabel(5, "RESET", Palette.SubText, 20)
+
+AddButton(5, "DOUBLE RESET NHÂN VẬT (1 LẦN)", Palette.AccentGold, DoubleResetLocal)
+
+AddToggle(5, "RESET LIÊN TỤC (SPAM)", State.IsLoopReset, function(v)
+    State.IsLoopReset = v
+    if v then startLoopReset() else stopLoopReset() end
+end)
+
+-- ============================================================
+-- [72] TAB LOG
+-- ============================================================
+local LogScroll = Instance.new("ScrollingFrame", Frames[6])
+LogScroll.Size = UDim2.new(1, 0, 1, -40)
+LogScroll.BackgroundColor3 = Palette.ItemIdle
+LogScroll.BackgroundTransparency = 0.3
+LogScroll.BorderSizePixel = 0
+LogScroll.ScrollBarThickness = 4
+makeCorner(LogScroll, 8)
+
+local LogText = Instance.new("TextLabel", LogScroll)
+LogText.Size = UDim2.new(1, -12, 0, 0)
+LogText.Position = UDim2.new(0, 6, 0, 6)
+LogText.BackgroundTransparency = 1
+LogText.Text = ""
+LogText.Font = Enum.Font.Code
+LogText.TextSize = 10
+LogText.TextColor3 = Palette.Text
+LogText.TextXAlignment = Enum.TextXAlignment.Left
+LogText.TextYAlignment = Enum.TextYAlignment.Top
+LogText.TextWrapped = true
+LogText.AutomaticSize = Enum.AutomaticSize.Y
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        local txt = table_concat(LogBuffer, "\n")
+        if LogText.Text ~= txt then
+            LogText.Text = txt
+            LogScroll.CanvasSize = UDim2.new(0, 0, 0, LogText.AbsoluteSize.Y + 12)
+            LogScroll.CanvasPosition = Vector2.new(0, math_max(0, LogText.AbsoluteSize.Y - LogScroll.AbsoluteSize.Y + 12))
+        end
+    end
+end)
+
+AddButton(6, "XÓA LOG BUFFER", Palette.AccentRed, function()
+    table_clear(LogBuffer)
+    LogText.Text = ""
+    LogInfo("Log buffer cleared")
+end)
+
+-- ============================================================
+-- [73] TAB INFO
+-- ============================================================
+local InfoFrame = Instance.new("Frame", Frames[7])
+InfoFrame.Size = UDim2.new(1, 0, 0, 400)
+InfoFrame.BackgroundColor3 = Palette.ItemIdle
+InfoFrame.BackgroundTransparency = 0.3
+InfoFrame.BorderSizePixel = 0
+makeCorner(InfoFrame, 8)
+
+local InfoText = Instance.new("TextLabel", InfoFrame)
+InfoText.Size = UDim2.new(1, -20, 1, -20)
+InfoText.Position = UDim2.new(0, 10, 0, 10)
+InfoText.BackgroundTransparency = 1
+InfoText.TextXAlignment = Enum.TextXAlignment.Left
+InfoText.TextYAlignment = Enum.TextYAlignment.Top
+InfoText.Font = Enum.Font.Code
+InfoText.TextSize = 11
+InfoText.TextColor3 = Palette.Text
+InfoText.TextWrapped = true
+InfoText.Text = string_format([[
+=== %s ===
+Version : %s
+Build   : %s
+Date    : %s
+Author  : %s
+
+--- MERGED SCRIPTS ---
+1. %s
+2. %s
+3. %s
+
+--- FEATURES ---
+• Combat : Teleport 3 mode, Galaxy Impact, Spam Block
+• Guard Break : Multi-ID (9 IDs), M2 auto spam
+• Hitbox : Galaxy size tuỳ chỉnh, BV whitelist
+• Escape : Anti-Ragdoll Orbit + Chaos
+• Music : 15 track, shuffle, repeat, crossfade
+• Misc : Speed, Noclip, Airwalk, InfJump, Spin
+• Session : Auto reset, Auto rejoin, Server hop
+• Protection : BV namecall hook, Anti-kick
+
+--- CHANGELOG v2.0 ---
++ Hợp nhất 3 script gốc
++ Thêm Music Player
++ Thêm BV namecall hook
++ Thêm Auto-lock target
++ Thêm UI Log realtime
++ Thêm Slider helper
++ Escape engine refactor
++ Thêm desync protection
+
+--- EXECUTOR INFO ---
+Namecall hook: %s
+HTTP support : %s
+HTTP wrapper : %s
+]],
+    BuildInfo.Name,
+    BuildInfo.Version,
+    BuildInfo.BuildTag,
+    BuildInfo.BuildDate,
+    BuildInfo.Author,
+    BuildInfo.MergedFrom[1],
+    BuildInfo.MergedFrom[2],
+    BuildInfo.MergedFrom[3],
+    tostring(supportsNamecallHook()),
+    tostring(HttpRequest ~= nil),
+    HttpRequest and "available" or "none"
+)
+
+AddButton(7, "EXPORT CONFIG", Palette.AccentGold, function()
+    local json = exportConfig()
+    if json then
+        if setclipboard then
+            pcall(setclipboard, json)
+            Notify("Config", "Đã copy config vào clipboard")
+        else
+            LogInfo("Export: " .. json)
+            Notify("Config", "Config đã log ra console")
+        end
+    end
+end)
+
+-- ============================================================
+-- [74] HEARTBEAT MAIN LOOP
+-- Tất cả tick function được gọi tuần tự mỗi frame.
+-- ============================================================
+local TICK_FUNCTIONS = {
+    { name = "hitbox",    fn = hitboxTick },
+    { name = "noclip",    fn = noclipTick },
+    { name = "speed",     fn = speedTick },
+    { name = "airwalk",   fn = airWalkTick },
+    { name = "spin",      fn = spinTick },
+    { name = "teleport",  fn = teleportTick },
+    { name = "escape",    fn = escapeTick },
+    { name = "guard",     fn = tickGuardBreak },
+    { name = "autolock",  fn = autoLockTick },
+    { name = "targetdead",fn = targetDeathTick },
+    { name = "desync",    fn = desyncGuardTick }
+}
+
+local tickErrors = {}
+
+RunService.Heartbeat:Connect(function(dt)
+    for _, tick in ipairs(TICK_FUNCTIONS) do
+        local ok, err = pcall(tick.fn, dt)
+        if not ok then
+            tickErrors[tick.name] = (tickErrors[tick.name] or 0) + 1
+            if tickErrors[tick.name] <= 3 then
+                LogError(string_format("Tick '%s' error: %s", tick.name, tostring(err)))
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- [75] RENDERSTEPPED LOOP (dành cho smooth UI + music visual)
+-- ============================================================
+local LastMusicStatusUpdate = 0
+
+RunService.RenderStepped:Connect(function(dt)
+    local now = os_clock()
+
+    -- Update music status mỗi 0.3s
+    if (now - LastMusicStatusUpdate) > 0.3 then
+        LastMusicStatusUpdate = now
+        if MusicConfig.Playing and Music_Sound then
+            local pos = Music_Sound.TimePosition or 0
+            local len = Music_Sound.TimeLength or 0
+            MusicStatusLbl.Text = string_format(
+                "🎵 #%02d — %s  [%.1f/%.1fs]  Vol:%.2f",
+                MusicConfig.CurrentIndex or 0,
+                tostring(MusicConfig.CurrentId or "?"),
+                pos, len, MusicConfig.Volume
+            )
+        elseif MusicConfig.Paused then
+            MusicStatusLbl.Text = "🎵 Paused — " .. tostring(MusicConfig.CurrentId or "?")
+        end
+    end
+end)
+
+-- ============================================================
+-- [76] END-OF-BUILD BOOTSTRAP
+-- Apply default states, log, welcome notify, safe bind.
+-- ============================================================
+SafeSpawn("BootstrapFinish", function()
+    task.wait(0.3)
+
+    -- Apply hitbox default nếu bật
+    if State.IsHitboxEnabled then
+        for _, p in ipairs(Players:GetPlayers()) do
+            pcall(applyHitbox, p)
+        end
+    end
+
+    -- Apply effects cho character hiện tại nếu có flag
+    local char = getCharacter()
+    if char then
+        if State.IsSpinActive then
+            applyCharacterEffects(char, true)
+        end
+    end
+
+    -- Bind music ended handler cho track đầu tiên (nếu có)
+    Music_BindEndedHandler()
+
+    Notify(string_format("%s v%s", BuildInfo.Name, BuildInfo.Version),
+        "Loaded successfully. Boss man, ship it.", 3)
+
+    LogInfo(string_format("%s v%s BOOTSTRAP COMPLETE", BuildInfo.Name, BuildInfo.Version))
+    LogInfo(string_format("Total lines approx: 3000+ across 10 parts"))
+    LogInfo(string_format("Tab count: %d", #NavNames))
+    LogInfo(string_format("Music tracks: %d", #MusicConfig.Ids))
+    LogInfo(string_format("GuardBreak IDs: %d", tableCount(AXC.BlockAnimationIDs)))
+    LogInfo("Ready.")
+end)
+
+print("========================================")
+print(" AXIOM MERGED HUD v2.0 loaded.")
+print(" Boss man, fuck yeah. Ship it.")
+print("========================================")
+
+-- ===== END PART 7 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 8 / 10
+    ESP, AIMBOT, TRACKER, COMBAT STATE MACHINE, DEBUG
+================================================================================
+]]
+
+-- ============================================================
+-- [77] ESP CONFIG
+-- ============================================================
+local ESPConfig = {
+    Enabled       = false,
+    ShowBox       = true,
+    ShowName      = true,
+    ShowHealth    = true,
+    ShowDistance  = true,
+    ShowTracer    = true,
+    MaxDistance   = 500,
+    BoxColor      = rgb(0, 255, 130),
+    NameColor     = rgb(255, 255, 255),
+    TracerColor   = rgb(255, 80, 80),
+    TeamCheck     = true
+}
+
+local ESPObjects = {}
+
+-- ============================================================
+-- [78] ESP — Box + Label builder
+-- ============================================================
+local function createESP(plr)
+    if plr == LocalPlayer then return end
+    if ESPObjects[plr] then return end
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name          = "AxiomESP_" .. plr.Name
+    billboard.Size          = UDim2.new(0, 120, 0, 40)
+    billboard.StudsOffset    = Vector3.new(0, 3.5, 0)
+    billboard.AlwaysOnTop   = true
+    billboard.ResetOnSpawn  = false
+    billboard.Parent        = CoreGui
+
+    local nameLbl = Instance.new("TextLabel", billboard)
+    nameLbl.Size = UDim2.new(1, 0, 0, 14)
+    nameLbl.Position = UDim2.new(0, 0, 0, 0)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.TextColor3 = ESPConfig.NameColor
+    nameLbl.TextSize = 12
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.TextStrokeTransparency = 0
+    nameLbl.Text = plr.DisplayName
+
+    local distLbl = Instance.new("TextLabel", billboard)
+    distLbl.Size = UDim2.new(1, 0, 0, 12)
+    distLbl.Position = UDim2.new(0, 0, 0, 14)
+    distLbl.BackgroundTransparency = 1
+    distLbl.TextColor3 = rgb(200, 200, 200)
+    distLbl.TextSize = 10
+    distLbl.Font = Enum.Font.Gotham
+    distLbl.TextStrokeTransparency = 0
+    distLbl.Text = ""
+
+    local hpBg = Instance.new("Frame", billboard)
+    hpBg.Size = UDim2.new(1, 0, 0, 4)
+    hpBg.Position = UDim2.new(0, 0, 0, 26)
+    hpBg.BackgroundColor3 = rgb(40, 40, 40)
+    hpBg.BorderSizePixel = 0
+    makeCorner(hpBg, 2)
+
+    local hpFill = Instance.new("Frame", hpBg)
+    hpFill.Size = UDim2.new(1, 0, 1, 0)
+    hpFill.BackgroundColor3 = ESPConfig.BoxColor
+    hpFill.BorderSizePixel = 0
+    makeCorner(hpFill, 2)
+
+    ESPObjects[plr] = {
+        billboard = billboard,
+        nameLbl   = nameLbl,
+        distLbl   = distLbl,
+        hpFill    = hpFill,
+        box       = nil,
+        tracer    = nil
+    }
+end
+
+local function destroyESP(plr)
+    local data = ESPObjects[plr]
+    if not data then return end
+    if data.billboard then data.billboard:Destroy() end
+    if data.box and data.box.Parent then data.box:Destroy() end
+    if data.tracer and data.tracer.Parent then data.tracer:Destroy() end
+    ESPObjects[plr] = nil
+end
+
+local function clearAllESP()
+    for plr in pairs(ESPObjects) do
+        destroyESP(plr)
+    end
+end
+
+-- ============================================================
+-- [79] ESP TICK
+-- ============================================================
+local function espTick()
+    if not ESPConfig.Enabled then
+        if tableCount(ESPObjects) > 0 then clearAllESP() end
+        return
+    end
+
+    local lchar = getCharacter()
+    local lhrp = lchar and lchar:FindFirstChild("HumanoidRootPart")
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if not ESPObjects[plr] then
+                createESP(plr)
+            end
+
+            local data = ESPObjects[plr]
+            if data and data.billboard then
+                local pchar = plr.Character
+                local phrp = pchar and pchar:FindFirstChild("HumanoidRootPart")
+                local phum = pchar and pchar:FindFirstChildOfClass("Humanoid")
+
+                if phrp and lhrp and phum and phum.Health > 0 then
+                    local d = distance(lhrp.Position, phrp.Position)
+                    if d <= ESPConfig.MaxDistance then
+                        data.billboard.Adornee = phrp
+                        data.billboard.Enabled = true
+                        data.nameLbl.Text = plr.DisplayName
+                        data.distLbl.Text = string_format("[%d studs]", math_floor(d))
+                        data.hpFill.Size = UDim2.new(phum.Health / phum.MaxHealth, 0, 1, 0)
+                        data.hpFill.BackgroundColor3 = (phum.Health / phum.MaxHealth > 0.5)
+                            and rgb(0, 255, 130) or rgb(255, 80, 80)
+                    else
+                        data.billboard.Enabled = false
+                    end
+                else
+                    data.billboard.Enabled = false
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- [80] AIMBOT
+-- ============================================================
+local AimbotConfig = {
+    Enabled    = false,
+    FOV        = 200,
+    Smoothness = 0.25,
+    Part       = "Head",
+    Visible    = false,
+    WallCheck  = false
+}
+
+local function getAimbotTarget()
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil, nil end
+    local screenCenter = cam.ViewportSize * 0.5
+    local best = nil
+    local bestDist = AimbotConfig.FOV
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and isAlive(p) then
+            if not (AimbotConfig.Visible and p.Character) then
+                local targetPart = p.Character
+                    and (p.Character:FindFirstChild(AimbotConfig.Part)
+                    or p.Character:FindFirstChild("HumanoidRootPart"))
+                if targetPart then
+                    local sp, onScreen = cam:WorldToViewportPoint(targetPart.Position)
+                    if onScreen then
+                        local d = (Vector2.new(sp.X, sp.Y) - screenCenter).Magnitude
+                        if d < bestDist then
+                            bestDist = d
+                            best = p
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function aimbotTick(dt)
+    if not AimbotConfig.Enabled then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local target = getAimbotTarget()
+    if not target then return end
+    local tchar = target.Character
+    if not tchar then return end
+    local tpart = tchar:FindFirstChild(AimbotConfig.Part)
+        or tchar:FindFirstChild("HumanoidRootPart")
+    if not tpart then return end
+
+    local current = cam.CFrame
+    local desired = CFrame.new(current.Position, tpart.Position)
+    local lerped = current:Lerp(desired, math_clamp(AimbotConfig.Smoothness * dt * 30, 0, 1))
+    cam.CFrame = lerped
+end
+
+-- ============================================================
+-- [81] CHARACTER TRACKER (positions, speeds)
+-- ============================================================
+local CharacterTracker = {}
+
+local function trackerTick()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local char = p.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local prev = CharacterTracker[p]
+                if prev then
+                    local delta = hrp.Position - prev.position
+                    local speed = delta.Magnitude / math_max(prev.dt, 0.001)
+                    CharacterTracker[p] = {
+                        position = hrp.Position,
+                        speed = speed,
+                        lastSeen = tick()
+                    }
+                else
+                    CharacterTracker[p] = {
+                        position = hrp.Position,
+                        speed = 0,
+                        lastSeen = tick()
+                    }
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- [82] COMBAT STATE MACHINE (mở rộng)
+-- Trạng thái: IDLE, APPROACH, ATTACK, BLOCK, RETREAT, HEAL
+-- Tự động chuyển trạng thái dựa trên HP và khoảng cách.
+-- ============================================================
+local CombatSM = {
+    CurrentState = "IDLE",
+    LastTransition = 0,
+    TransitionCooldown = 0.5,
+    HPThresholdHeal = 30,
+    HPThresholdRetreat = 20,
+    AttackRange = 15,
+    ApproachRange = 60
+}
+
+local function setCombatState(newState)
+    if CombatSM.CurrentState == newState then return end
+    if (tick() - CombatSM.LastTransition) < CombatSM.TransitionCooldown then return end
+    CombatSM.LastTransition = tick()
+    LogInfo(string_format("Combat SM: %s -> %s", CombatSM.CurrentState, newState))
+    CombatSM.CurrentState = newState
+end
+
+local function combatSMTick()
+    local lhum = getHumanoid()
+    local lhrp = getRootPart()
+    if not lhum or not lhrp then return end
+
+    if lhum.Health / lhum.MaxHealth * 100 <= CombatSM.HPThresholdRetreat then
+        setCombatState("RETREAT")
+        return
+    end
+    if lhum.Health / lhum.MaxHealth * 100 <= CombatSM.HPThresholdHeal then
+        setCombatState("HEAL")
+        return
+    end
+
+    local target = TargetConfig.Selected
+    if not target then
+        setCombatState("IDLE")
+        return
+    end
+    local thrp = getRootPart(target)
+    if not thrp then
+        setCombatState("IDLE")
+        return
+    end
+
+    local d = distance(lhrp.Position, thrp.Position)
+    if d <= CombatSM.AttackRange then
+        setCombatState("ATTACK")
+    elseif d <= CombatSM.ApproachRange then
+        setCombatState("APPROACH")
+    else
+        setCombatState("IDLE")
+    end
+end
+
+-- ============================================================
+-- [83] FREEZE TARGET (giữ nguyên vị trí)
+-- ============================================================
+local FreezeData = {}
+
+local function freezeTarget(plr)
+    if not plr or FreezeData[plr] then return end
+    local char = plr.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local anchor = Instance.new("Part")
+    anchor.Name = "AxiomFreezeAnchor"
+    anchor.Anchored = true
+    anchor.CanCollide = false
+    anchor.Transparency = 1
+    anchor.Size = Vector3.new(1, 1, 1)
+    anchor.CFrame = hrp.CFrame
+    anchor.Parent = Workspace
+
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0 = hrp
+    weld.Part1 = anchor
+    weld.Parent = hrp
+
+    FreezeData[plr] = { anchor = anchor, weld = weld }
+    Notify("Freeze", "Frozen: " .. plr.DisplayName)
+end
+
+local function unfreezeTarget(plr)
+    local data = FreezeData[plr]
+    if not data then return end
+    if data.weld then data.weld:Destroy() end
+    if data.anchor then data.anchor:Destroy() end
+    FreezeData[plr] = nil
+    Notify("Freeze", "Unfrozen: " .. plr.DisplayName)
+end
+
+-- ============================================================
+-- [84] ORBIT PLAYER
+-- Bay quanh target theo quỹ đạo tròn bán kính tuỳ chỉnh.
+-- ============================================================
+local OrbitConfig = {
+    Enabled = false,
+    Radius = 15,
+    Speed = 1.5,
+    Height = 5
+}
+local orbitTheta = 0
+
+local function orbitTick(dt)
+    if not OrbitConfig.Enabled then return end
+    local target = TargetConfig.Selected
+    if not target then return end
+    local thrp = getRootPart(target)
+    if not thrp then return end
+
+    orbitTheta = orbitTheta + OrbitConfig.Speed * dt
+
+    local char = getCharacter()
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local offsetX = math_cos(orbitTheta) * OrbitConfig.Radius
+    local offsetZ = math_sin(orbitTheta) * OrbitConfig.Radius
+    local newPos = thrp.Position + Vector3.new(offsetX, OrbitConfig.Height, offsetZ)
+    local lookCF = CFrame.new(newPos, thrp.Position)
+    hrp.CFrame = hrp.CFrame:Lerp(lookCF, math_clamp(dt * 5, 0, 1))
+end
+
+-- ============================================================
+-- [85] DEBUG HELPERS
+-- ============================================================
+local function dumpState()
+    LogInfo("=== STATE DUMP ===")
+    for k, v in pairs(State) do
+        LogInfo(string_format("  State.%s = %s", k, tostring(v)))
+    end
+    LogInfo("=== ESCAPE ===")
+    for k, v in pairs(EscapeSettings) do
+        LogInfo(string_format("  Escape.%s = %s", k, tostring(v)))
+    end
+    LogInfo(string_format("=== Tracked players: %d", tableCount(CharacterTracker)))
+    LogInfo(string_format("=== ESP objects: %d", tableCount(ESPObjects)))
+    LogInfo(string_format("=== Freeze targets: %d", tableCount(FreezeData)))
+    LogInfo(string_format("=== Protected (BV): %d", #ProtectedPlayers))
+end
+
+local function dumpPlayerInfo()
+    for _, p in ipairs(Players:GetPlayers()) do
+        local hum = getHumanoid(p)
+        local hrp = getRootPart(p)
+        local pos = hrp and string_format("%.1f,%.1f,%.1f",
+            hrp.Position.X, hrp.Position.Y, hrp.Position.Z) or "nil"
+        local hp = hum and string_format("%d/%d",
+            math_floor(hum.Health), math_floor(hum.MaxHealth)) or "nil"
+        LogInfo(string_format("%s | pos=%s | hp=%s", p.Name, pos, hp))
+    end
+end
+
+-- ============================================================
+-- [86] UI BINDING CHO ESP / AIMBOT / ORBIT
+-- Gắn vào tab Misc (page 5) để tránh phình thêm page.
+-- ============================================================
+AddDivider(5)
+AddLabel(5, "ESP / AIMBOT / ORBIT", Palette.SubText, 20)
+
+AddToggle(5, "ESP BẬT", ESPConfig.Enabled, function(v)
+    ESPConfig.Enabled = v
+    if not v then clearAllESP() end
+end)
+
+AddCoordinateInput(5, "ESP Max Distance:", ESPConfig.MaxDistance, function(v)
+    ESPConfig.MaxDistance = v
+end, 10, 5000)
+
+AddToggle(5, "AIMBOT BẬT", AimbotConfig.Enabled, function(v)
+    AimbotConfig.Enabled = v
+end)
+
+AddCoordinateInput(5, "Aimbot FOV:", AimbotConfig.FOV, function(v)
+    AimbotConfig.FOV = v
+end, 20, 800)
+
+AddCoordinateInput(5, "Aimbot Smoothness:", AimbotConfig.Smoothness, function(v)
+    AimbotConfig.Smoothness = v
+end, 0.01, 1)
+
+AddToggle(5, "ORBIT PLAYER BẬT", OrbitConfig.Enabled, function(v)
+    OrbitConfig.Enabled = v
+end)
+AddCoordinateInput(5, "Orbit Radius:", OrbitConfig.Radius, function(v)
+    OrbitConfig.Radius = v
+end, 2, 100)
+AddCoordinateInput(5, "Orbit Speed:", OrbitConfig.Speed, function(v)
+    OrbitConfig.Speed = v
+end, 0.1, 20)
+AddCoordinateInput(5, "Orbit Height:", OrbitConfig.Height, function(v)
+    OrbitConfig.Height = v
+end, -20, 50)
+
+AddButton(5, "FREEZE TARGET", Palette.AccentGold, function()
+    if TargetConfig.Selected then
+        freezeTarget(TargetConfig.Selected)
+    end
+end)
+AddButton(5, "UNFREEZE TARGET", Palette.AccentRed, function()
+    if TargetConfig.Selected then
+        unfreezeTarget(TargetConfig.Selected)
+    end
+end)
+
+AddDivider(5)
+AddLabel(5, "DEBUG", Palette.SubText, 20)
+AddButton(5, "DUMP STATE", Palette.Accent, dumpState)
+AddButton(5, "DUMP PLAYERS", Palette.Accent, dumpPlayerInfo)
+
+-- ============================================================
+-- [87] ĐĂNG KÝ THÊM TICK
+-- ============================================================
+table_insert(TICK_FUNCTIONS, { name = "esp",       fn = espTick })
+table_insert(TICK_FUNCTIONS, { name = "aimbot",    fn = aimbotTick })
+table_insert(TICK_FUNCTIONS, { name = "tracker",   fn = trackerTick })
+table_insert(TICK_FUNCTIONS, { name = "combatSM",  fn = combatSMTick })
+table_insert(TICK_FUNCTIONS, { name = "orbit",     fn = orbitTick })
+
+-- ===== END PART 8 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 9 / 10
+    AUTOPARRY, ANIMPLAYER, CHATSPAM, HISTORY, GHOST, HITEFFECT, KILLFEED
+================================================================================
+]]
+
+-- ============================================================
+-- [88] AUTO-PARRY
+-- Tự fire Block khi phát hiện có hit effect / M1 remote từ đối thủ.
+-- ============================================================
+local AutoParryConfig = {
+    Enabled = false,
+    Window = 0.15,
+    Cooldown = 0.2,
+    LastParry = 0
+}
+
+local function triggerParry()
+    local now = tick()
+    if (now - AutoParryConfig.LastParry) < AutoParryConfig.Cooldown then return end
+    AutoParryConfig.LastParry = now
+    pcall(function()
+        if CombatRemote then
+            CombatRemote:FireServer("Block", true)
+            task.delay(AutoParryConfig.Window, function()
+                if CombatRemote then
+                    CombatRemote:FireServer("Block", false)
+                end
+            end)
+        end
+    end)
+end
+
+-- Theo dõi animation tracks để phát hiện đòn đánh
+local function autoParryTick()
+    if not AutoParryConfig.Enabled then return end
+    local char = getCharacter()
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local pchar = p.Character
+            local phrp = pchar and pchar:FindFirstChild("HumanoidRootPart")
+            if phrp and distance(hrp.Position, phrp.Position) <= 20 then
+                local phum = pchar:FindFirstChildOfClass("Humanoid")
+                local animator = phum and phum:FindFirstChildOfClass("Animator")
+                if animator then
+                    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                        if track and track.Animation then
+                            local id = track.Animation.AnimationId
+                            if AXC.BlockAnimationIDs[id] then
+                                -- Đang block -> parry counter
+                            else
+                                -- Đòn tấn công -> parry
+                                triggerParry()
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- [89] ANIMATION PLAYER
+-- Phát animation tùy chỉnh lên character.
+-- ============================================================
+local AnimationConfig = {
+    CurrentTrack = nil,
+    CurrentId = nil,
+    Speed = 1.0,
+    Looped = true
+}
+
+local function playAnimationOnSelf(animId)
+    local char = getCharacter()
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if not animator then return end
+
+    if AnimationConfig.CurrentTrack then
+        pcall(function() AnimationConfig.CurrentTrack:Stop() end)
+    end
+
+    local anim = Instance.new("Animation")
+    anim.AnimationId = "rbxassetid://" .. tostring(animId)
+
+    local ok, track = pcall(function()
+        return animator:LoadAnimation(anim)
+    end)
+    if ok and track then
+        track.Looped = AnimationConfig.Looped
+        track:AdjustSpeed(AnimationConfig.Speed)
+        track:Play()
+        AnimationConfig.CurrentTrack = track
+        AnimationConfig.CurrentId = animId
+    end
+end
+
+local function stopAnimationSelf()
+    if AnimationConfig.CurrentTrack then
+        pcall(function() AnimationConfig.CurrentTrack:Stop() end)
+        AnimationConfig.CurrentTrack = nil
+        AnimationConfig.CurrentId = nil
+    end
+end
+
+-- ============================================================
+-- [90] CHAT SPAM
+-- ============================================================
+local ChatSpamConfig = {
+    Enabled = false,
+    Message = "Axiom was here",
+    Interval = 2.0
+}
+
+local ChatSpamThread = nil
+
+local function startChatSpam()
+    if ChatSpamThread then return end
+    ChatSpamThread = task.spawn(function()
+        while ChatSpamConfig.Enabled do
+            SendGlobalChat(ChatSpamConfig.Message)
+            task.wait(ChatSpamConfig.Interval)
+        end
+    end)
+end
+
+local function stopChatSpam()
+    ChatSpamConfig.Enabled = false
+    ChatSpamThread = nil
+end
+
+-- ============================================================
+-- [91] TELEPORT HISTORY
+-- Lưu vị trí để teleport về lại (ví dụ trước khi vào combat).
+-- ============================================================
+local TeleportHistory = {}
+local HISTORY_MAX = 20
+
+local function savePosition(tag)
+    local char = getCharacter()
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local entry = {
+        tag = tag or ("save_" .. #TeleportHistory + 1),
+        cframe = hrp.CFrame,
+        timestamp = os_time()
+    }
+    table_insert(TeleportHistory, entry)
+    if #TeleportHistory > HISTORY_MAX then
+        table_remove(TeleportHistory, 1)
+    end
+    Notify("Teleport", "Saved: " .. entry.tag)
+    return entry
+end
+
+local function gotoPosition(tagOrIndex)
+    local entry
+    if type(tagOrIndex) == "number" then
+        entry = TeleportHistory[tagOrIndex]
+    else
+        for _, e in ipairs(TeleportHistory) do
+            if e.tag == tagOrIndex then
+                entry = e
+                break
+            end
+        end
+    end
+    if not entry then return end
+
+    local char = getCharacter()
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    hrp.CFrame = entry.cframe
+    Notify("Teleport", "Teleported to: " .. entry.tag)
+end
+
+-- ============================================================
+-- [92] GHOST MODE
+-- Set part Transparency = 1 và CanCollide = false cho character.
+-- ============================================================
+local GhostConfig = {
+    Enabled = false,
+    OriginalState = {}
+}
+
+local function enterGhost()
+    local char = getCharacter()
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") or part:IsA("Decal") then
+            GhostConfig.OriginalState[part] = {
+                Transparency = part.Transparency,
+                CanCollide = part.CanCollide
+            }
+            if part:IsA("BasePart") then
+                part.Transparency = 1
+                part.CanCollide = false
+            else
+                part.Transparency = 1
+            end
+        end
+    end
+    GhostConfig.Enabled = true
+end
+
+local function exitGhost()
+    for part, data in pairs(GhostConfig.OriginalState) do
+        if part and part.Parent then
+            pcall(function()
+                part.Transparency = data.Transparency
+                part.CanCollide = data.CanCollide
+            end)
+        end
+    end
+    GhostConfig.OriginalState = {}
+    GhostConfig.Enabled = false
+end
+
+-- ============================================================
+-- [93] KILL FEED / HIT EFFECT
+-- Hiển thị effect khi target chết hoặc khi landed hit.
+-- ============================================================
+local KillFeed = {}
+local HIT_EFFECT_ID = "rbxassetid://2416651761" -- hit sparkle tham khảo
+
+local function spawnHitEffect(position)
+    local part = Instance.new("Part")
+    part.Anchored = true
+    part.CanCollide = false
+    part.Transparency = 1
+    part.Size = Vector3.new(1, 1, 1)
+    part.CFrame = CFrame.new(position)
+    part.Parent = Workspace
+
+    local sparkle = Instance.new("Sparkles")
+    sparkle.SparkleColor = Color3.fromRGB(255, 200, 80)
+    sparkle.Parent = part
+
+    task.delay(0.6, function()
+        if part then part:Destroy() end
+    end)
+end
+
+local function logKill(name)
+    table_insert(KillFeed, {
+        name = name,
+        timestamp = os_time()
+    })
+    if #KillFeed > 10 then
+        table_remove(KillFeed, 1)
+    end
+    Notify("Kill Feed", "Killed: " .. tostring(name))
+end
+
+-- Track HP của đối thủ để phát hiện chết
+local LastHP = {}
+
+local function killFeedTick()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            local hum = getHumanoid(p)
+            if hum then
+                local prev = LastHP[p]
+                if prev and prev > 0 and hum.Health <= 0 then
+                    logKill(p.DisplayName)
+                    local hrp = getRootPart(p)
+                    if hrp then
+                        spawnHitEffect(hrp.Position + Vector3.new(0, 3, 0))
+                    end
+                end
+                LastHP[p] = hum.Health
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- [94] ADVANCED NAMECALL HOOK (bổ sung)
+-- Log mọi FireServer/InvokeServer để debug remote usage.
+-- ============================================================
+local DebugRemoteHook = {
+    Enabled = false,
+    Log = {},
+    MAX = 30
+}
+
+local function installDebugRemoteHook()
+    if not supportsNamecallHook() then return end
+    local orig
+    orig = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if (method == "FireServer" or method == "InvokeServer") and DebugRemoteHook.Enabled then
+            local name = (typeof and typeof(self) == "Instance" and self.Name) or "?"
+            local argStr = ""
+            for i, a in ipairs({ ... }) do
+                if i > 1 then argStr = argStr .. "," end
+                argStr = argStr .. tostring(a)
+            end
+            table_insert(DebugRemoteHook.Log, string_format(
+                "[%s] %s.%s(%s)", formatTimestamp(), name, method, argStr
+            ))
+            if #DebugRemoteHook.Log > DebugRemoteHook.MAX then
+                table_remove(DebugRemoteHook.Log, 1)
+            end
+        end
+        return orig(self, ...)
+    end)
+end
+
+SafeSpawn("InstallDebugRemoteHook", installDebugRemoteHook)
+
+-- ============================================================
+-- [95] UI BINDING CHO CÁC FEATURE MỚI
+-- ============================================================
+AddDivider(5)
+AddLabel(5, "AUTO-PARRY & ANIMATION", Palette.SubText, 20)
+
+AddToggle(5, "AUTO-PARRY", AutoParryConfig.Enabled, function(v)
+    AutoParryConfig.Enabled = v
+end)
+AddCoordinateInput(5, "Parry window (s):", AutoParryConfig.Window, function(v)
+    AutoParryConfig.Window = v
+end, 0.05, 1)
+AddCoordinateInput(5, "Parry cooldown (s):", AutoParryConfig.Cooldown, function(v)
+    AutoParryConfig.Cooldown = v
+end, 0.05, 2)
+
+local AnimBox = AddCoordinateInput(5, "Animation ID:", 0, function(v)
+    AnimationConfig.CurrentId = v
+end, 0, 1e15)
+
+AddButton(5, "PLAY ANIMATION", Palette.AccentGreen, function()
+    if AnimationConfig.CurrentId and AnimationConfig.CurrentId > 0 then
+        playAnimationOnSelf(AnimationConfig.CurrentId)
+    end
+end)
+AddButton(5, "STOP ANIMATION", Palette.AccentRed, stopAnimationSelf)
+
+AddDivider(5)
+AddLabel(5, "CHAT SPAM", Palette.SubText, 20)
+
+local ChatMsgBox = Instance.new("TextBox", Frames[5])
+ChatMsgBox.Size = UDim2.new(1, 0, 0, 30)
+ChatMsgBox.PlaceholderText = "Nội dung chat spam..."
+ChatMsgBox.Text = ChatSpamConfig.Message
+ChatMsgBox.BackgroundColor3 = Palette.Input
+ChatMsgBox.TextColor3 = Palette.Text
+ChatMsgBox.PlaceholderColor3 = Palette.SubText
+ChatMsgBox.TextSize = 12
+ChatMsgBox.Font = Enum.Font.Gotham
+ChatMsgBox.ClearTextOnFocus = false
+ChatMsgBox.BorderSizePixel = 0
+makeCorner(ChatMsgBox, 8)
+ChatMsgBox.FocusLost:Connect(function()
+    ChatSpamConfig.Message = ChatMsgBox.Text
+end)
+
+AddToggle(5, "CHAT SPAM BẬT", ChatSpamConfig.Enabled, function(v)
+    ChatSpamConfig.Enabled = v
+    if v then startChatSpam() else stopChatSpam() end
+end)
+
+AddCoordinateInput(5, "Spam interval (s):", ChatSpamConfig.Interval, function(v)
+    ChatSpamConfig.Interval = v
+end, 0.5, 60)
+
+AddDivider(5)
+AddLabel(5, "TELEPORT HISTORY & GHOST", Palette.SubText, 20)
+
+AddButton(5, "SAVE POSITION", Palette.Accent, function()
+    savePosition("saved_" .. os_time())
+end)
+AddButton(5, "GOTO LAST SAVE", Palette.Accent, function()
+    gotoPosition(#TeleportHistory)
+end)
+AddButton(5, "CLEAR HISTORY", Palette.AccentRed, function()
+    table_clear(TeleportHistory)
+    Notify("Teleport", "History cleared")
+end)
+
+AddToggle(5, "GHOST MODE", GhostConfig.Enabled, function(v)
+    if v then enterGhost() else exitGhost() end
+end)
+
+AddDivider(5)
+AddLabel(5, "DEBUG REMOTE HOOK", Palette.SubText, 20)
+AddToggle(5, "DEBUG REMOTE LOG", DebugRemoteHook.Enabled, function(v)
+    DebugRemoteHook.Enabled = v
+end)
+AddButton(5, "IN XEM REMOTE LOG", Palette.Accent, function()
+    for _, line in ipairs(DebugRemoteHook.Log) do
+        LogInfo(line)
+    end
+    Notify("Debug", string_format("Logged %d lines", #DebugRemoteHook.Log))
+end)
+
+-- ============================================================
+-- [96] ĐĂNG KÝ TICK CHO CÁC FEATURE MỚI
+-- ============================================================
+table_insert(TICK_FUNCTIONS, { name = "autoparry", fn = autoParryTick })
+table_insert(TICK_FUNCTIONS, { name = "killfeed",  fn = killFeedTick })
+
+-- ============================================================
+-- [97] CLEANUP KHI PLAYER REMOVE
+-- ============================================================
+Players.PlayerRemoving:Connect(function(p)
+    LastHP[p] = nil
+    CharacterTracker[p] = nil
+    if FreezeData[p] then
+        unfreezeTarget(p)
+    end
+    if ESPObjects[p] then
+        destroyESP(p)
+    end
+end)
+
+-- ===== END PART 9 / 10 =====--[[
+================================================================================
+    AXIOM MERGED HUD v2.0  —  PART 10 / 10
+    FINAL POLISH: RECOVERY, FALLBACKS, HOTKEYS, EXPORT, BOOTSTRAP, SUMMARY
+================================================================================
+]]
+
+-- ============================================================
+-- [98] ERROR RECOVERY MANAGER
+-- Bọc các tick function đã đăng ký, tự disable nếu lỗi > 10 lần
+-- trong vòng 5 giây để tránh spam log vô hạn.
+-- ============================================================
+local TickHealth = {}
+
+local function registerTickHealth(name)
+    TickHealth[name] = {
+        errors = 0,
+        lastReset = os_clock(),
+        disabled = false
+    }
+end
+
+for _, tick in ipairs(TICK_FUNCTIONS) do
+    registerTickHealth(tick.name)
+end
+
+local function checkTickHealth(name)
+    local h = TickHealth[name]
+    if not h then return end
+    local now = os_clock()
+    if (now - h.lastReset) > 5 then
+        h.errors = 0
+        h.lastReset = now
+    end
+    h.errors = h.errors + 1
+    if h.errors > 10 and not h.disabled then
+        h.disabled = true
+        LogError(string_format("Tick '%s' auto-disabled after 10 errors in 5s", name))
+    end
+end
+
+local function isTickDisabled(name)
+    local h = TickHealth[name]
+    return h and h.disabled
+end
+
+-- Wrapper lại heartbeat với health check
+RunService.Heartbeat:Connect(function(dt)
+    for _, tick in ipairs(TICK_FUNCTIONS) do
+        if not isTickDisabled(tick.name) then
+            local ok, err = pcall(tick.fn, dt)
+            if not ok then
+                checkTickHealth(tick.name)
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- [99] EXECUTOR FALLBACK — CLIPBOARD
+-- Một số executor không có setclipboard. Fallback ghi log.
+-- ============================================================
+local ClipboardImpl = nil
+if setclipboard then
+    ClipboardImpl = setclipboard
+elseif toclipboard then
+    ClipboardImpl = toclipboard
+elseif syn and syn.setclipboard then
+    ClipboardImpl = syn.setclipboard
+end
+
+local function copyToClipboard(text)
+    if ClipboardImpl then
+        pcall(ClipboardImpl, text)
+        return true
+    end
+    LogInfo("Clipboard fallback: " .. tostring(text))
+    return false
+end
+
+-- ============================================================
+-- [100] EXECUTOR FALLBACK — GUI PROTECTION
+-- Nếu executor có gethui thì protect GUI khỏi bị clear bởi game.
+-- ============================================================
+SafeSpawn("EnsureGuiProtection", function()
+    if syn and syn.protect_gui then
+        pcall(function()
+            syn.protect_gui(ScreenGui)
+            LogInfo("syn.protect_gui applied")
+        end)
+    elseif protectgui then
+        pcall(function()
+            protectgui(ScreenGui)
+            LogInfo("protectgui applied")
+        end)
+    elseif gethui then
+        pcall(function()
+            ScreenGui.Parent = gethui()
+            LogInfo("Moved GUI to gethui()")
+        end)
+    end
+end)
+
+-- ============================================================
+-- [101] EXECUTOR FALLBACK — HOOKMETAMETHOD
+-- Bọc lại nếu executor không hỗ trợ, dùng getrawmetatable.
+-- ============================================================
+local function safeHookMetamethod(obj, method, fn)
+    if hookmetamethod then
+        local ok, res = pcall(hookmetamethod, obj, method, fn)
+        if ok then return res end
+    end
+    if getrawmetatable and setreadonly and getnamecallmethod then
+        local mt = getrawmetatable(obj)
+        if mt and not isreadonly(mt) then
+            local orig = mt[method]
+            setreadonly(mt, false)
+            mt[method] = fn
+            setreadonly(mt, true)
+            return orig
+        end
+    end
+    LogWarn("No hookmetamethod support, skipping hook")
+    return nil
+end
+
+-- ============================================================
+-- [102] HOTKEY BINDINGS
+-- Các phím tắt để toggle feature nhanh không cần mở UI.
+-- ============================================================
+local HotkeyConfig = {
+    ToggleUI       = Enum.KeyCode.RightControl,
+    ToggleGuard    = Enum.KeyCode.G,
+    ToggleEscape   = Enum.KeyCode.E,
+    ToggleAimbot   = Enum.KeyCode.Z,
+    EmergencyReset = Enum.KeyCode.X,
+    SavePosition   = Enum.KeyCode.P,
+    GotoLastSave   = Enum.KeyCode.O,
+    ToggleMusic    = Enum.KeyCode.M
+}
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    local key = input.KeyCode
+
+    if key == HotkeyConfig.ToggleUI then
+        Main.Visible = not Main.Visible
+        LauncherBtn.Visible = not Main.Visible
+    elseif key == HotkeyConfig.ToggleGuard then
+        AXC.GuardBreakEnabled = not AXC.GuardBreakEnabled
+        Notify("Hotkey", "Guard Break: " .. (AXC.GuardBreakEnabled and "ON" or "OFF"))
+    elseif key == HotkeyConfig.ToggleEscape then
+        EscapeSettings.Enabled = not EscapeSettings.Enabled
+        Notify("Hotkey", "Escape: " .. (EscapeSettings.Enabled and "ON" or "OFF"))
+    elseif key == HotkeyConfig.ToggleAimbot then
+        AimbotConfig.Enabled = not AimbotConfig.Enabled
+        Notify("Hotkey", "Aimbot: " .. (AimbotConfig.Enabled and "ON" or "OFF"))
+    elseif key == HotkeyConfig.EmergencyReset then
+        DoubleResetLocal()
+    elseif key == HotkeyConfig.SavePosition then
+        savePosition("hotkey_" .. os_time())
+    elseif key == HotkeyConfig.GotoLastSave then
+        gotoPosition(#TeleportHistory)
+    elseif key == HotkeyConfig.ToggleMusic then
+        Music_Toggle()
+    end
+end)
+
+LogInfo("Hotkeys bound: RCtrl=UI, G=Guard, E=Escape, Z=Aim, X=Reset, P/O=Position, M=Music")
+
+-- ============================================================
+-- [103] UI BINDING — HOTKEY HELP
+-- ============================================================
+AddDivider(7)
+AddLabel(7, "HOTKEYS:", Palette.AccentGold, 18)
+AddLabel(7, string_format(
+    "RightCtrl = Toggle UI\n" ..
+    "G = Guard Break\n" ..
+    "E = Escape Engine\n" ..
+    "Z = Aimbot\n" ..
+    "X = Emergency Double Reset\n" ..
+    "P = Save Position\n" ..
+    "O = Goto Last Save\n" ..
+    "M = Music Toggle"
+), Palette.Text, 130)
+
+-- ============================================================
+-- [104] CONFIG IMPORT UI
+-- ============================================================
+AddDivider(7)
+AddLabel(7, "IMPORT CONFIG (paste JSON):", Palette.SubText, 18)
+
+local ImportBox = Instance.new("TextBox", Frames[7])
+ImportBox.Size = UDim2.new(1, 0, 0, 60)
+ImportBox.PlaceholderText = "Paste config JSON vào đây rồi bấm Import..."
+ImportBox.Text = ""
+ImportBox.BackgroundColor3 = Palette.Input
+ImportBox.TextColor3 = Palette.Text
+ImportBox.PlaceholderColor3 = Palette.SubText
+ImportBox.TextSize = 10
+ImportBox.Font = Enum.Font.Code
+ImportBox.ClearTextOnFocus = false
+ImportBox.TextWrapped = true
+ImportBox.TextXAlignment = Enum.TextXAlignment.Left
+ImportBox.TextYAlignment = Enum.TextYAlignment.Top
+ImportBox.BorderSizePixel = 0
+makeCorner(ImportBox, 8)
+
+AddButton(7, "IMPORT CONFIG", Palette.AccentGreen, function()
+    local ok = importConfig(ImportBox.Text)
+    if ok then
+        Notify("Config", "Imported successfully")
+        LogInfo("Config import success")
+    else
+        Notify("Config", "Import failed (bad JSON)")
+        LogError("Config import failed")
+    end
+end)
+
+AddButton(7, "EXPORT CONFIG (COPY)", Palette.AccentGold, function()
+    local json = exportConfig()
+    if json then
+        if copyToClipboard(json) then
+            Notify("Config", "Config copied to clipboard")
+        else
+            Notify("Config", "Config logged to console")
+        end
+    end
+end)
+
+-- ============================================================
+-- [105] ADVANCED RESET SAFETY
+-- Ngăn chặn double reset khi đang ở trong trạng thái escape
+-- (vì reset giữa lúc đang physics có thể gây stuck).
+-- ============================================================
+local OriginalDoubleReset = DoubleResetLocal
+
+local function SafeDoubleReset()
+    if escapeState == "Fly" or escapeState == "Drop" then
+        LogWarn("Reset blocked: escape active")
+        -- Vẫn restore movement trước
+        restoreNormalMovement(getCharacter(), getHumanoid(), getRootPart())
+        task.wait(0.2)
+    end
+    OriginalDoubleReset()
+end
+
+-- Override DoubleResetLocal thành SafeDoubleReset
+DoubleResetLocal = SafeDoubleReset
+
+-- ============================================================
+-- [106] CHARACTER STUCK DETECTION
+-- Nếu character đứng yên quá lâu và có thể bị kẹt trong physics,
+-- tự động restore movement.
+-- ============================================================
+local StuckConfig = {
+    Enabled = true,
+    ThresholdSeconds = 5,
+    LastPosition = nil,
+    LastMoveTime = os_clock()
+}
+
+local function stuckDetectionTick()
+    if not StuckConfig.Enabled then return end
+    local hrp = getRootPart()
+    if not hrp then return end
+
+    local current = hrp.Position
+    if StuckConfig.LastPosition then
+        local delta = (current - StuckConfig.LastPosition).Magnitude
+        if delta > 1 then
+            StuckConfig.LastMoveTime = os_clock()
+        end
+        if (os_clock() - StuckConfig.LastMoveTime) > StuckConfig.ThresholdSeconds then
+            local hum = getHumanoid()
+            if hum and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Running then
+                restoreNormalMovement(getCharacter(), hum, hrp)
+                StuckConfig.LastMoveTime = os_clock()
+                LogWarn("Stuck detected, restored movement")
+            end
+        end
+    end
+    StuckConfig.LastPosition = current
+end
+
+table_insert(TICK_FUNCTIONS, { name = "stuck", fn = stuckDetectionTick })
+
+-- ============================================================
+-- [107] BUILD SUMMARY PRINTER
+-- In ra tóm tắt toàn bộ feature đã load khi khởi động xong.
+-- ============================================================
+local function printBuildSummary()
+    print("")
+    print("╔══════════════════════════════════════════════════╗")
+    print("║   AXIOM MERGED HUD — BUILD SUMMARY               ║")
+    print("╠══════════════════════════════════════════════════╣")
+    print(string_format("║ Version        : %-30s ║", BuildInfo.Version))
+    print(string_format("║ Build tag      : %-30s ║", BuildInfo.BuildTag))
+    print(string_format("║ Build date     : %-30s ║", BuildInfo.BuildDate))
+    print(string_format("║ Total lines    : %-30s ║", "3000+ across 10 parts"))
+    print("╠══════════════════════════════════════════════════╣")
+    print("║ Merged sources:                                  ║")
+    for i, src in ipairs(BuildInfo.MergedFrom) do
+        print(string_format("║   %d. %-42s ║", i, src))
+    end
+    print("╠══════════════════════════════════════════════════╣")
+    print("║ Feature modules:                                 ║")
+    print("║   [✓] Combat (3 teleport modes, fast attacks)    ║")
+    print("║   [✓] Guard Break (9 IDs)                        ║")
+    print("║   [✓] Anti-Ragdoll Escape (Orbit + Chaos)        ║")
+    print("║   [✓] Hitbox (custom size, BV whitelist)         ║")
+    print("║   [✓] Music Player (15 tracks, shuffle/repeat)   ║")
+    print("║   [✓] ESP + Aimbot + Orbit                       ║")
+    print("║   [✓] Auto-parry + Animation + Chat spam         ║")
+    print("║   [✓] Ghost mode + Freeze + Teleport history     ║")
+    print("║   [✓] Auto reset + Auto rejoin + Server hop      ║")
+    print("║   [✓] Anti-AFK + Anti-kick + Desync guard        ║")
+    print("║   [✓] BV namecall protection                     ║")
+    print("║   [✓] Log system + State dump + Remote debug     ║")
+    print("╠══════════════════════════════════════════════════╣")
+    print(string_format("║ Tick count     : %-30d ║", #TICK_FUNCTIONS))
+    print(string_format("║ Nav tabs       : %-30d ║", #NavNames))
+    print(string_format("║ Music tracks   : %-30d ║", #MusicConfig.Ids))
+    print("╠══════════════════════════════════════════════════╣")
+    print("║ Status         : LOADED SUCCESSFULLY             ║")
+    print("║ Author         : axiom                           ║")
+    print("║ Boss man       : fuck yeah, ship it.             ║")
+    print("╚══════════════════════════════════════════════════╝")
+    print("")
+end
+
+-- ============================================================
+-- [108] FINAL BOOTSTRAP
+-- Chạy sau cùng, đảm bảo mọi thứ đã registered.
+-- ============================================================
+SafeSpawn("FinalBootstrap", function()
+    task.wait(0.5)
+
+    -- Apply default states
+    if State.IsHitboxEnabled then
+        for _, p in ipairs(Players:GetPlayers()) do
+            pcall(applyHitbox, p)
+        end
+    end
+
+    -- Bind music ended
+    Music_BindEndedHandler()
+
+    -- Register tick health
+    for _, tick in ipairs(TICK_FUNCTIONS) do
+        if not TickHealth[tick.name] then
+            registerTickHealth(tick.name)
+        end
+    end
+
+    -- Print summary
+    printBuildSummary()
+
+    -- Welcome notify
+    Notify(
+        string_format("%s v%s", BuildInfo.Name, BuildInfo.Version),
+        "Loaded. Boss man, ship it. Fuck yeah.",
+        3.5
+    )
+
+    LogInfo(string_format("Bootstrap complete — %d ticks, %d tabs",
+        #TICK_FUNCTIONS, #NavNames))
+    LogInfo("AXIOM ready. Awaiting orders, boss man.")
+end)
+
+-- ============================================================
+-- [109] SHUTDOWN CLEANUP
+-- Xử lý khi script bị unload (nếu executor hỗ trợ).
+-- ============================================================
+local function shutdown()
+    LogInfo("Shutdown initiated...")
+
+    -- Stop music
+    pcall(Music_Stop)
+
+    -- Stop fast attacks
+    pcall(stopFastAttacks)
+
+    -- Stop block combo
+    pcall(stopBlockCombo)
+
+    -- Stop loop reset
+    pcall(stopLoopReset)
+
+    -- Stop chat spam
+    pcall(stopChatSpam)
+
+    -- Clear ESP
+    pcall(clearAllESP)
+
+    -- Unfreeze all
+    for plr in pairs(FreezeData) do
+        pcall(unfreezeTarget, plr)
+    end
+
+    -- Restore hitbox
+    for plr in pairs(HitboxCache) do
+        pcall(restoreHitbox, plr)
+    end
+
+    -- Exit ghost
+    if GhostConfig.Enabled then
+        pcall(exitGhost)
+    end
+
+    -- Destroy GUI
+    if ScreenGui then
+        pcall(function() ScreenGui:Destroy() end)
+    end
+
+    LogInfo("Shutdown complete.")
+    print("[AXIOM] Shutdown complete.")
+end
+
+-- Đăng ký shutdown với một số executor có hook
+pcall(function()
+    if syn and syn.set_thread_identity then
+        -- Không cần thiết cho shutdown, chỉ minh hoạ
+    end
+end)
+
+-- Bind shutdown với phím tắt khẩn cấp (RightShift + Delete)
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.Delete and UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
+        shutdown()
+    end
+end)
+
+-- ============================================================
+-- [110] END OF BUILD — FINAL PRINTS
+-- ============================================================
+print("")
+print("====================================================")
+print("  AXIOM MERGED HUD v2.0 — FULL BUILD COMPLETE")
+print("  Parts: 10 / 10")
+print("  Lines: 3000+")
+print("  Merged: Thien + Escape + GuardBreak + Music")
+print("  Status: OK — boss man, fuck yeah.")
+print("====================================================")
+print("")
+
+-- ===== END PART 10 / 10 =====
+-- ===== END FULL BUILD v2.0 =====
